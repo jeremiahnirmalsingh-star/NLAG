@@ -19,6 +19,7 @@ const {
   transaction, pageParams, ensureVendor, ensureUnit, rowOr404,
 } = require('../procurement/shared');
 const { createAssetsForGrn } = require('../procurement/assets');
+const { CURRENT_PO_FILTER, latestIssuedAmendmentValue } = require('../procurement/po-chain');
 const assetSettings = require('../procurement/asset-settings');
 const tax = require('../procurement/tax');
 const delivery = require('../procurement/delivery');
@@ -448,7 +449,7 @@ function poOut(row) {
     discountPercent: Number(row.discount_percent) || 0,
     flatDiscountAmount: round2(row.flat_discount_amount),
     discountAmount: round2(row.discount_amount),
-    totalAmount: round2(row.total_amount),
+    totalAmount: round2(row.effective_total ?? row.total_amount),
     ...delivery.deliveryFields(row),
     baseTotalAmount: round2(round2(row.total_amount) - round2(row.round_off)),
     freightCharges: round2(row.freight_charges),
@@ -1089,7 +1090,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
     auth.guard(ctx.user, 'po.view');
     const ids = unitScope(ctx);
     const q = ctx.query || {};
-    const where = ['p.deleted_at IS NULL', `p.unit_id IN (${inList(ids)})`];
+    const where = ['p.deleted_at IS NULL', CURRENT_PO_FILTER, `p.unit_id IN (${inList(ids)})`];
     const params = [...ids];
     if (q.search) {
       const like = `%${String(q.search).trim()}%`;
@@ -1123,7 +1124,9 @@ module.exports = function registerProcurementOrderRoutes(router) {
                 v.category AS vendor_category,
                 iu.name AS issued_by_name,
                 (SELECT COUNT(*) FROM po_items pi WHERE pi.po_id = p.id) AS item_count,
-                (SELECT COUNT(*) FROM grns g WHERE g.po_id = p.id AND g.status = 'posted') AS grn_count
+                (SELECT COUNT(*) FROM grns g WHERE g.po_id = p.id AND g.status = 'posted') AS grn_count,
+                ${latestIssuedAmendmentValue('total_amount')} AS effective_total,
+                (SELECT COUNT(*) FROM purchase_orders a WHERE a.amendment_of_po_id = p.id AND a.deleted_at IS NULL) AS amendment_count
            FROM purchase_orders p
            JOIN units u ON u.id = p.unit_id
            LEFT JOIN departments d ON d.id = p.department_id

@@ -3,6 +3,7 @@
 const auth = require('../auth');
 const { round2 } = require('../util');
 const { unitScope, inList } = require('../procurement/shared');
+const { CURRENT_PO_FILTER, latestIssuedAmendmentValue } = require('../procurement/po-chain');
 
 function monthKey(dateStr) {
   return String(dateStr || '').slice(0, 7);
@@ -165,7 +166,7 @@ module.exports = function registerDashboardRoutes(router) {
                 COALESCE(SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END),0) AS closed,
                 COALESCE(SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),0) AS cancelled,
                 COALESCE(SUM(total_amount),0) AS total_value
-           FROM purchase_orders WHERE deleted_at IS NULL`
+           FROM purchase_orders WHERE deleted_at IS NULL AND amendment_of_po_id IS NULL`
       )
       .get();
     const grnCounts = db
@@ -247,9 +248,9 @@ module.exports = function registerDashboardRoutes(router) {
     const db = ctx.db;
     const ids = unitScope(ctx);
     const ph = inList(ids);
-    const poByStatus = db.prepare(`SELECT status, COUNT(*) AS count, COALESCE(SUM(total_amount),0) AS value FROM purchase_orders WHERE deleted_at IS NULL AND unit_id IN (${ph}) GROUP BY status`).all(...ids);
-    const topVendors = db.prepare(`SELECT v.id, v.name, COUNT(p.id) AS po_count, COALESCE(SUM(p.total_amount),0) AS po_value FROM purchase_orders p JOIN vendors v ON v.id=p.vendor_id WHERE p.deleted_at IS NULL AND p.unit_id IN (${ph}) GROUP BY v.id ORDER BY po_value DESC LIMIT 8`).all(...ids);
-    const recentPos = db.prepare(`SELECT p.id, p.po_no, p.status, p.total_amount, p.po_date, v.name AS vendor_name FROM purchase_orders p JOIN vendors v ON v.id=p.vendor_id WHERE p.deleted_at IS NULL AND p.unit_id IN (${ph}) ORDER BY p.id DESC LIMIT 8`).all(...ids);
+    const poByStatus = db.prepare(`SELECT status, COUNT(*) AS count, COALESCE(SUM(total_amount),0) AS value FROM purchase_orders WHERE deleted_at IS NULL AND amendment_of_po_id IS NULL AND unit_id IN (${ph}) GROUP BY status`).all(...ids);
+    const topVendors = db.prepare(`SELECT v.id, v.name, COUNT(p.id) AS po_count, COALESCE(SUM(${latestIssuedAmendmentValue('total_amount')}),0) AS po_value FROM purchase_orders p JOIN vendors v ON v.id=p.vendor_id WHERE p.deleted_at IS NULL AND ${CURRENT_PO_FILTER} AND p.unit_id IN (${ph}) GROUP BY v.id ORDER BY po_value DESC LIMIT 8`).all(...ids);
+    const recentPos = db.prepare(`SELECT p.id, p.po_no, p.status, ${latestIssuedAmendmentValue('total_amount')} AS total_amount, p.po_date, v.name AS vendor_name FROM purchase_orders p JOIN vendors v ON v.id=p.vendor_id WHERE p.deleted_at IS NULL AND ${CURRENT_PO_FILTER} AND p.unit_id IN (${ph}) ORDER BY p.id DESC LIMIT 8`).all(...ids);
     const assetByStatus = db.prepare(`SELECT status, COUNT(*) AS count, COALESCE(SUM(purchase_value),0) AS value FROM assets WHERE deleted_at IS NULL AND unit_id IN (${ph}) GROUP BY status`).all(...ids);
     const stockByStore = db.prepare(`SELECT s.id, s.name, COALESCE(SUM(sb.quantity),0) AS quantity FROM stores s LEFT JOIN stock_balances sb ON sb.store_id=s.id WHERE s.deleted_at IS NULL AND s.unit_id IN (${ph}) GROUP BY s.id ORDER BY s.name`).all(...ids);
     const openReqs = db.prepare(`SELECT status, COUNT(*) AS count FROM requisitions WHERE deleted_at IS NULL AND unit_id IN (${ph}) GROUP BY status`).all(...ids);

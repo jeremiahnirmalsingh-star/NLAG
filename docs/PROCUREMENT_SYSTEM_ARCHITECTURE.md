@@ -587,6 +587,7 @@ Each phase is additive, independently testable, and must not regress the existin
 - Amendments are created from the latest issued version, so A2 includes A1's changes. Only one amendment can be in draft at a time.
 - Not in scope: an approval chain, and copying reference photos to the amendment.
 - Migration marker `migration.po_amendments.v1`.
+- **One entry per PO:** amendment rows are hidden from the PO list, PO register report, vendor PO totals and dashboard. The original row stands for the PO and shows the latest issued amendment's totals (`server/procurement/po-chain.js`). Amendments remain reachable from the original's Amendments card.
 
 ### PO terms carry-forward and previous pricing reference (delivered)
 - New purchase orders prefill **Payment Terms**, **Delivery Terms** and **Terms & conditions** from the latest non-cancelled PO (`GET /api/procurement/purchase-orders/last-terms`; the same values ship in `/purchase-orders/meta` as `lastTerms`). When a vendor is chosen, direct-mode vendor selection or an awarded comparative statement, the fields refresh from that vendor's latest PO. Every field stays editable; typing in a field marks it as manually overridden so a later vendor change cannot replace the typed value. The PO detail and vendor print already show the saved terms.

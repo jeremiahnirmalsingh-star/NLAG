@@ -3,6 +3,7 @@
 const auth = require('../auth');
 const { HttpError } = require('../http');
 const { round2 } = require('../util');
+const { CURRENT_PO_FILTER, latestIssuedAmendmentValue } = require('../procurement/po-chain');
 
 const BILL_JOINS = `FROM bills b
   JOIN vendors v ON v.id = b.vendor_id
@@ -598,14 +599,17 @@ const REPORTS = {
       return {
         sql: `SELECT p.po_no, p.po_date, u.name AS unit_name, v.name AS vendor_name, p.status,
                      (SELECT COUNT(*) FROM po_items pi WHERE pi.po_id = p.id) AS item_count,
-                     p.subtotal, p.tax_amount, p.total_amount, p.delivery_date,
+                     ${latestIssuedAmendmentValue('subtotal')} AS subtotal,
+                     ${latestIssuedAmendmentValue('tax_amount')} AS tax_amount,
+                     ${latestIssuedAmendmentValue('total_amount')} AS total_amount,
+                     p.delivery_date,
                      COALESCE(r.rfq_no,'') AS rfq_no, COALESCE(c.cs_no,'') AS cs_no
               FROM purchase_orders p
               JOIN units u ON u.id = p.unit_id
               JOIN vendors v ON v.id = p.vendor_id
               LEFT JOIN rfqs r ON r.id = p.rfq_id
               LEFT JOIN comparative_statements c ON c.id = p.comparative_statement_id
-              WHERE ${where.join(' AND ')}
+              WHERE ${CURRENT_PO_FILTER} AND ${where.join(' AND ')}
               ORDER BY p.id DESC`,
         params,
         totals: ['subtotal', 'tax_amount', 'total_amount'],
@@ -817,8 +821,8 @@ const REPORTS = {
       const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
       return {
         sql: `SELECT v.code, v.name, v.status, COALESCE(v.gst_number,'') AS gst_number,
-                     (SELECT COUNT(*) FROM purchase_orders p WHERE p.vendor_id = v.id AND p.deleted_at IS NULL) AS po_count,
-                     COALESCE((SELECT SUM(p.total_amount) FROM purchase_orders p WHERE p.vendor_id = v.id AND p.deleted_at IS NULL),0) AS po_value,
+                     (SELECT COUNT(*) FROM purchase_orders p WHERE p.vendor_id = v.id AND p.deleted_at IS NULL AND ${CURRENT_PO_FILTER}) AS po_count,
+                     COALESCE((SELECT SUM(${latestIssuedAmendmentValue('total_amount')}) FROM purchase_orders p WHERE p.vendor_id = v.id AND p.deleted_at IS NULL AND ${CURRENT_PO_FILTER}),0) AS po_value,
                      COALESCE((SELECT AVG(ve.delivery_rating) FROM vendor_evaluations ve WHERE ve.vendor_id = v.id),0) AS avg_delivery,
                      COALESCE((SELECT AVG(ve.quality_rating) FROM vendor_evaluations ve WHERE ve.vendor_id = v.id),0) AS avg_quality
               FROM vendors v

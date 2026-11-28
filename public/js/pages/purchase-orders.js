@@ -1382,7 +1382,7 @@ export async function renderDetail(ctx, options = {}) {
         <div class="card-head"><div><h3>Amendments</h3><div class="sub">${esc(data.root.poNo)} is unchanged. Each amendment is a separate revised PO with its own number.</div></div></div>
         <div class="form-section">${data.amendments.map((a) => `
           <div style="margin-bottom:16px">
-            <div class="row"><b>${esc(a.poNo)}</b>&nbsp;${statusOf(a.status, PO_STATUS)}&nbsp;<span class="muted small">${esc(a.amendmentNo)} \u00b7 ${a.issuedAt ? fmtDate(a.issuedAt) : 'draft'}</span></div>
+            <div class="row"><a href="#/purchase-orders/${a.id}"><b>${esc(a.poNo)}</b></a>&nbsp;${statusOf(a.status, PO_STATUS)}&nbsp;<span class="muted small">${esc(a.amendmentNo)} \u00b7 ${a.issuedAt ? fmtDate(a.issuedAt) : 'draft'}</span></div>
             <div class="small" style="margin:6px 0">Reason: ${esc(a.reason)}</div>
             ${a.changes.length
               ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Section</th><th>Field</th><th>Old value</th><th>New value</th></tr></thead><tbody>${a.changes.map((c) => `<tr><td>${esc(c.section)}</td><td>${esc(c.field)}</td><td>${esc(c.oldValue)}</td><td>${esc(c.newValue)}</td></tr>`).join('')}</tbody></table></div>`
