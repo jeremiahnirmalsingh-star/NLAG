@@ -239,6 +239,7 @@ function ensureFleetSchema(db) {
   addColumn('fleet_trips', 'end_km', 'REAL');
   addColumn('fleet_trips', 'unit_id', 'INTEGER REFERENCES units(id)');
   addColumn('fleet_trips', 'forwarded_at', 'TEXT');
+  addColumn('fleet_vehicle_expenses', 'fuel_card_id', 'INTEGER REFERENCES fuel_cards(id)');
   addColumn('fleet_trips', 'employee_id', "TEXT NOT NULL DEFAULT ''");
   addColumn('fleet_trips', 'mobile', "TEXT NOT NULL DEFAULT ''");
   addColumn('fleet_trips', 'travel_category', "TEXT NOT NULL DEFAULT 'OTHERS'");
@@ -398,6 +399,37 @@ function ensureFleetSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_fleet_vehicle_permit_expiry ON fleet_vehicles(permit_expiry_date);
     CREATE INDEX IF NOT EXISTS idx_fleet_vehicle_tax_expiry ON fleet_vehicles(road_tax_expiry_date);
     CREATE INDEX IF NOT EXISTS idx_fleet_vehicle_pollution_expiry ON fleet_vehicles(pollution_expiry_date);
+
+    /* Fuel cards issued by BPCL and HPCL. Only the last 4 digits are stored.
+       A card is not tied to one vehicle; each fuel fill names its vehicle. */
+    CREATE TABLE IF NOT EXISTS fuel_cards (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider    TEXT NOT NULL CHECK (provider IN ('BPCL','HPCL')),
+      card_last4  TEXT NOT NULL,
+      holder      TEXT NOT NULL DEFAULT '',
+      status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','closed')),
+      unit_id     INTEGER REFERENCES units(id),
+      remarks     TEXT NOT NULL DEFAULT '',
+      created_by  INTEGER REFERENCES users(id),
+      created_at  TEXT NOT NULL,
+      updated_at  TEXT NOT NULL,
+      deleted_at  TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS fuel_card_recharges (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      card_id       INTEGER NOT NULL REFERENCES fuel_cards(id),
+      recharge_date TEXT NOT NULL,
+      amount        REAL NOT NULL,
+      reference     TEXT NOT NULL DEFAULT '',
+      remarks       TEXT NOT NULL DEFAULT '',
+      created_by    INTEGER REFERENCES users(id),
+      created_at    TEXT NOT NULL,
+      deleted_at    TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_fuel_card_recharges_card ON fuel_card_recharges(card_id, recharge_date);
+    CREATE INDEX IF NOT EXISTS idx_fleet_expenses_fuel_card ON fleet_vehicle_expenses(fuel_card_id);
   `);
 
   /* Audited marker for the shared-master design. INSERT OR IGNORE keeps restarts

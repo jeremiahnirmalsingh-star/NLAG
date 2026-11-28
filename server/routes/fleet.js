@@ -2660,6 +2660,266 @@ module.exports = function registerFleetRoutes(router) {
   });
 
   /* ------------------------------ Masters ---------------------------- */
+  /* ----------------------------- Fuel cards ------------------------- */
+  const FUEL_PROVIDERS = ['BPCL', 'HPCL'];
+  const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+
+  function fuelCardRow(ctx, id) {
+    const row = ctx.db.prepare('SELECT * FROM fuel_cards WHERE id = ? AND deleted_at IS NULL').get(id);
+    if (!row || (row.unit_id && !unitVisible(ctx.unitIds, row.unit_id))) {
+      throw new HttpError(404, 'Fuel card not found.');
+    }
+    return row;
+  }
+
+  function fuelCardOut(db, row) {
+    const recharged = db
+      .prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM fuel_card_recharges WHERE card_id = ? AND deleted_at IS NULL')
+      .get(row.id).n;
+    const spent = db
+      .prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM fleet_vehicle_expenses WHERE fuel_card_id = ? AND deleted_at IS NULL')
+      .get(row.id).n;
+    return {
+      id: row.id,
+      provider: row.provider,
+      cardLast4: row.card_last4,
+      holder: row.holder || '',
+      status: row.status,
+      remarks: row.remarks || '',
+      totalRecharged: round2(Number(recharged) || 0),
+      totalSpent: round2(Number(spent) || 0),
+      balance: round2((Number(recharged) || 0) - (Number(spent) || 0)),
+    };
+  }
+
+  function fuelFillOut(db, row) {
+    const vehicle = row.vehicle_id ? db.prepare('SELECT reg_no FROM fleet_vehicles WHERE id = ?').get(row.vehicle_id) : null;
+    return {
+      ...expenseOut(db, row),
+      vehicleRegNo: vehicle ? vehicle.reg_no : '',
+      fuelCardId: row.fuel_card_id,
+    };
+  }
+
+  router.get('/api/fleet/fuel-cards', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const rows = ctx.db
+      .prepare(
+        `SELECT * FROM fuel_cards WHERE deleted_at IS NULL AND (unit_id IS NULL OR ${visibleUnitClause('unit_id', ctx.unitIds)})
+          ORDER BY provider, card_last4`
+      )
+      .all();
+    return {
+      cards: rows.map((row) => fuelCardOut(ctx.db, row)),
+      providers: FUEL_PROVIDERS,
+      vehicles: masterRows(ctx.db, 'vehicles', ctx.unitIds),
+      canManage: canManageFleet(ctx.db, ctx.user),
+    };
+  });
+
+  router.post('/api/fleet/fuel-cards', async (ctx) => {
+    requireFleetManager(ctx);
+    const b = ctx.body || {};
+    const provider = text(b.provider, 10).toUpperCase();
+    if (!FUEL_PROVIDERS.includes(provider)) throw badRequest('Choose BPCL or HPCL.');
+    const last4 = text(b.cardLast4, 4);
+    if (!/^\d{4}$/.test(last4)) throw badRequest('Enter the last 4 digits of the card.');
+    const now = nowIso();
+    const result = ctx.db
+      .prepare(
+        `INSERT INTO fuel_cards(provider, card_last4, holder, status, unit_id, remarks, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`
+      )
+      .run(provider, last4, text(b.holder, 200), 'active', ctx.unitIds[0] ?? null, text(b.remarks, 500), ctx.user.id, now, now);
+    const id = Number(result.lastInsertRowid);
+    audit(ctx, 'CREATE', 'fuel_card', id, null, { provider, cardLast4: last4 });
+    return { id, card: fuelCardOut(ctx.db, fuelCardRow(ctx, id)) };
+  });
+
+  router.put('/api/fleet/fuel-cards/:id', async (ctx) => {
+    requireFleetManager(ctx);
+    const existing = fuelCardRow(ctx, Number(ctx.params.id));
+    const b = ctx.body || {};
+    const status = b.status === undefined ? existing.status : text(b.status, 20).toLowerCase();
+    if (!['active', 'blocked', 'closed'].includes(status)) throw badRequest('Choose a valid card status.');
+    ctx.db
+      .prepare('UPDATE fuel_cards SET status = ?, holder = ?, remarks = ?, updated_at = ? WHERE id = ?')
+      .run(
+        status,
+        b.holder === undefined ? existing.holder : text(b.holder, 200),
+        b.remarks === undefined ? existing.remarks : text(b.remarks, 500),
+        nowIso(),
+        existing.id
+      );
+    const card = fuelCardOut(ctx.db, fuelCardRow(ctx, existing.id));
+    audit(ctx, 'UPDATE', 'fuel_card', existing.id, { status: existing.status }, { status: card.status });
+    return { ok: true, card };
+  });
+
+  router.get('/api/fleet/fuel-cards/:id', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const row = fuelCardRow(ctx, Number(ctx.params.id));
+    const recharges = ctx.db
+      .prepare('SELECT * FROM fuel_card_recharges WHERE card_id = ? AND deleted_at IS NULL ORDER BY recharge_date DESC, id DESC')
+      .all(row.id)
+      .map((r) => ({
+        id: r.id, date: r.recharge_date, amount: round2(Number(r.amount)), reference: r.reference || '', remarks: r.remarks || '',
+      }));
+    const fills = ctx.db
+      .prepare(
+        `SELECT * FROM fleet_vehicle_expenses WHERE fuel_card_id = ? AND deleted_at IS NULL
+          ORDER BY expense_date DESC, id DESC`
+      )
+      .all(row.id)
+      .map((f) => fuelFillOut(ctx.db, f));
+    return { card: fuelCardOut(ctx.db, row), recharges, fills };
+  });
+
+  router.post('/api/fleet/fuel-cards/:id/recharges', async (ctx) => {
+    requireFleetManager(ctx);
+    const card = fuelCardRow(ctx, Number(ctx.params.id));
+    if (card.status !== 'active') throw badRequest('Only active cards can be recharged.');
+    const b = ctx.body || {};
+    const date = text(b.date, 10);
+    if (!isDate(date)) throw badRequest('Recharge date is required (YYYY-MM-DD).');
+    const amount = decimal(b.amount, 'Amount', { required: true, min: 0.01 });
+    const now = nowIso();
+    const result = ctx.db
+      .prepare(
+        `INSERT INTO fuel_card_recharges(card_id, recharge_date, amount, reference, remarks, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?)`
+      )
+      .run(card.id, date, amount, text(b.reference, 100), text(b.remarks, 500), ctx.user.id, now);
+    const id = Number(result.lastInsertRowid);
+    audit(ctx, 'CREATE', 'fuel_card_recharge', id, null, { cardId: card.id, date, amount });
+    return { id, card: fuelCardOut(ctx.db, card) };
+  });
+
+  router.post('/api/fleet/fuel-cards/:id/fills', async (ctx) => {
+    requireFleetManager(ctx);
+    const card = fuelCardRow(ctx, Number(ctx.params.id));
+    if (card.status !== 'active') throw badRequest('Only active cards can be used for fuel.');
+    const b = ctx.body || {};
+    const quantity = decimal(b.quantity, 'Litres', { required: true, min: 0.01 });
+    const rate = decimal(b.rate, 'Rate', { required: true, min: 0.01 });
+    const amount = b.amount === undefined || b.amount === '' ? round2(quantity * rate) : b.amount;
+    const values = expenseValues(
+      ctx.db,
+      {
+        vehicleId: b.vehicleId,
+        date: b.date,
+        category: 'FUEL',
+        amount,
+        quantity,
+        rate,
+        vendor: b.vendor || `${card.provider} fuel card`,
+        billNo: b.billNo,
+        odometerKm: b.odometerKm,
+        remarks: b.remarks,
+      },
+      ctx.unitIds
+    );
+    values.fuel_card_id = card.id;
+    const now = nowIso();
+    const columns = [...Object.keys(values), 'created_by', 'created_at', 'updated_at'];
+    const result = ctx.db
+      .prepare(`INSERT INTO fleet_vehicle_expenses(${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+      .run(...Object.values(values), ctx.user.id, now, now);
+    const id = Number(result.lastInsertRowid);
+    const fill = fuelFillOut(ctx.db, ctx.db.prepare('SELECT * FROM fleet_vehicle_expenses WHERE id = ?').get(id));
+    audit(ctx, 'CREATE', 'fleet_expense', id, null, fill);
+    return { id, fill, card: fuelCardOut(ctx.db, card) };
+  });
+
+  router.get('/api/fleet/fuel-report', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const q = ctx.query || {};
+    const provider = q.provider ? String(q.provider).toUpperCase() : '';
+    if (provider && !FUEL_PROVIDERS.includes(provider)) throw badRequest('Choose BPCL or HPCL.');
+    const from = q.from && isDate(q.from) ? q.from : '';
+    const to = q.to && isDate(q.to) ? q.to : '';
+    const fillWhere = ['e.category = \'FUEL\'', 'e.deleted_at IS NULL', 'e.fuel_card_id IS NOT NULL',
+      visibleUnitClause('e.unit_id', ctx.unitIds)];
+    const params = [];
+    if (provider) { fillWhere.push('c.provider = ?'); params.push(provider); }
+    if (from) { fillWhere.push('e.expense_date >= ?'); params.push(from); }
+    if (to) { fillWhere.push('e.expense_date <= ?'); params.push(to); }
+    const fills = ctx.db
+      .prepare(
+        `SELECT e.*, c.provider, c.card_last4, v.reg_no
+           FROM fleet_vehicle_expenses e
+           JOIN fuel_cards c ON c.id = e.fuel_card_id
+           LEFT JOIN fleet_vehicles v ON v.id = e.vehicle_id
+          WHERE ${fillWhere.join(' AND ')}
+          ORDER BY e.expense_date, e.id`
+      )
+      .all(...params);
+
+    const byVehicle = new Map();
+    for (const f of fills) {
+      const key = f.vehicle_id;
+      if (!byVehicle.has(key)) {
+        byVehicle.set(key, {
+          vehicleId: f.vehicle_id, regNo: f.reg_no || '', fills: 0, litres: 0, amount: 0,
+          providers: new Set(), firstKm: null, lastKm: null, litresWithKm: 0,
+        });
+      }
+      const v = byVehicle.get(key);
+      v.fills += 1;
+      v.litres += Number(f.quantity) || 0;
+      v.amount += Number(f.amount) || 0;
+      v.providers.add(f.provider);
+      if (f.odometer_km != null) {
+        const km = Number(f.odometer_km);
+        v.firstKm = v.firstKm == null ? km : Math.min(v.firstKm, km);
+        v.lastKm = v.lastKm == null ? km : Math.max(v.lastKm, km);
+      }
+    }
+    const vehicles = [...byVehicle.values()].map((v) => {
+      const km = v.firstKm != null && v.lastKm != null ? v.lastKm - v.firstKm : null;
+      return {
+        vehicleId: v.vehicleId,
+        regNo: v.regNo,
+        fills: v.fills,
+        litres: round2(v.litres),
+        amount: round2(v.amount),
+        providers: [...v.providers].sort().join(', '),
+        firstKm: v.firstKm,
+        lastKm: v.lastKm,
+        kmRun: km,
+        kmPerLitre: km && v.litres > 0 ? round2(km / v.litres) : null,
+      };
+    }).sort((a, b) => a.regNo.localeCompare(b.regNo));
+
+    const cardRows = ctx.db
+      .prepare(
+        `SELECT * FROM fuel_cards WHERE deleted_at IS NULL AND (unit_id IS NULL OR ${visibleUnitClause('unit_id', ctx.unitIds)})
+          ${provider ? 'AND provider = ?' : ''} ORDER BY provider, card_last4`
+      )
+      .all(...(provider ? [provider] : []));
+    const cards = cardRows.map((row) => {
+      const recharged = ctx.db
+        .prepare(`SELECT COALESCE(SUM(amount),0) AS n FROM fuel_card_recharges
+                   WHERE card_id = ? AND deleted_at IS NULL ${from ? 'AND recharge_date >= ?' : ''} ${to ? 'AND recharge_date <= ?' : ''}`)
+        .get(row.id, ...(from ? [from] : []), ...(to ? [to] : [])).n;
+      const spentInRange = fills
+        .filter((f) => f.fuel_card_id === row.id)
+        .reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
+      return { ...fuelCardOut(ctx.db, row), rechargedInRange: round2(Number(recharged) || 0), spentInRange: round2(spentInRange) };
+    });
+
+    return {
+      from, to, provider,
+      vehicles,
+      cards,
+      totals: {
+        fills: fills.length,
+        litres: round2(fills.reduce((s, f) => s + (Number(f.quantity) || 0), 0)),
+        amount: round2(fills.reduce((s, f) => s + (Number(f.amount) || 0), 0)),
+      },
+    };
+  });
+
   router.get('/api/fleet/masters/:model', async (ctx) => {
     auth.guard(ctx.user, 'fleet.view');
     const model = ctx.params.model;

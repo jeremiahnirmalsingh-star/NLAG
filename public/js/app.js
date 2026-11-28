@@ -25,6 +25,7 @@ import * as fleetAttendancePage from './pages/fleet-attendance.js';
 import * as fleetOpsPage from './pages/fleet-ops.js';
 import * as fleetIssuesPage from './pages/fleet-issues.js';
 import * as fleetAccidentsPage from './pages/fleet-accidents.js';
+import * as fleetFuelCardsPage from './pages/fleet-fuel-cards.js';
 import * as fleetReportsPage from './pages/fleet-reports.js';
 
 if ('serviceWorker' in navigator) {
@@ -127,6 +128,7 @@ const NAV = [
       { path: '/fleet/issues', label: 'Vehicle Issues', icon: 'alert', permission: 'fleet.view' },
       { path: '/fleet/accidents', label: 'Accident Reports', icon: 'alert', permission: 'fleet.view' },
       { path: '/fleet/reports', label: 'Fleet Reports', icon: 'file', permission: 'fleet.view' },
+      { path: '/fleet/fuel-cards', label: 'Fuel Cards', icon: 'chart', permission: 'fleet.view' },
       { path: '/fleet/masters', label: 'Fleet Masters', icon: 'gear', permission: 'fleet.view' },
     ],
   },
@@ -167,6 +169,7 @@ const TITLES = {
   '/fleet/issues': 'Vehicle Issues',
   '/fleet/accidents': 'Accident Reports',
   '/fleet/reports': 'Fleet Reports',
+  '/fleet/fuel-cards': 'Fuel Cards',
   '/fleet/masters': 'Fleet Masters',
   '/stocks': 'Stock Register',
   '/org': 'Organization',
@@ -742,6 +745,7 @@ async function routePage(route, ctx) {
     if (p[1] === 'operations') return fleetOpsPage.renderOperations(ctx);
     if (p[1] === 'issues') return fleetIssuesPage.renderIssues(ctx);
     if (p[1] === 'accidents') return fleetAccidentsPage.renderAccidents(ctx);
+    if (p[1] === 'fuel-cards') return fleetFuelCardsPage.renderFuelCards(ctx);
     if (p[1] === 'reports') return fleetReportsPage.renderReports(ctx);
     if (p[1] === 'masters') return fleetPage.renderMasters(ctx);
     if (p[1] === 'bookings' && p[2] === 'new') {

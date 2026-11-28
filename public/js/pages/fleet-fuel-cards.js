@@ -1,0 +1,255 @@
+import { api } from '../api.js';
+import { esc, icon, money, fmtDate, toast, modal } from '../ui.js';
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+function fuelCardOptions(cards, selected = '') {
+  return cards
+    .filter((c) => c.status === 'active')
+    .map((c) => `<option value="${c.id}" ${String(c.id) === String(selected) ? 'selected' : ''}>${esc(c.provider)} ···${esc(c.cardLast4)}${c.holder ? ` · ${esc(c.holder)}` : ''}</option>`)
+    .join('');
+}
+
+function vehicleOptions(vehicles) {
+  return `<option value="">— Select vehicle —</option>${vehicles
+    .map((v) => `<option value="${v.id}">${esc(v.regNo)}${v.model ? ` · ${esc(v.model)}` : ''}</option>`)
+    .join('')}`;
+}
+
+function statusBadge(status) {
+  const cls = status === 'active' ? 'badge-success' : status === 'blocked' ? 'badge-warning' : 'badge-muted';
+  return `<span class="badge ${cls}">${esc(status)}</span>`;
+}
+
+export async function renderFuelCards(ctx) {
+  const params = ctx.route.query || {};
+  const filters = {
+    provider: String(params.provider || '').toUpperCase(),
+    from: params.from || '',
+    to: params.to || '',
+  };
+  ctx.view.innerHTML = '<div class="empty">Loading fuel cards…</div>';
+
+  const query = new URLSearchParams();
+  if (filters.provider) query.set('provider', filters.provider);
+  if (filters.from) query.set('from', filters.from);
+  if (filters.to) query.set('to', filters.to);
+
+  const [meta, report] = await Promise.all([
+    api.get('/api/fleet/fuel-cards'),
+    api.get(`/api/fleet/fuel-report?${query.toString()}`),
+  ]);
+  const cards = meta.cards || [];
+  const vehicles = meta.vehicles || [];
+  const canManage = !!meta.canManage;
+  const refresh = () => renderFuelCards(ctx);
+
+  ctx.view.innerHTML = `
+    <div class="page-head">
+      <div><h1>Fuel Cards</h1><div class="sub">BPCL and HPCL fuel cards: recharges, fuel payments and vehicle-wise consumption</div></div>
+      <div class="page-actions">
+        ${canManage ? `<button class="btn" type="button" data-add-card>${icon('plus')} Add card</button>` : ''}
+        ${canManage ? `<button class="btn btn-primary" type="button" data-add-fill>${icon('plus')} Record fuel fill</button>` : ''}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h3>Cards and balances</h3><div class="sub">Balance = total recharges − fuel paid on the card</div></div></div>
+      <div style="overflow-x:auto">
+        ${cards.length
+          ? `<table class="tbl"><thead><tr>
+              <th>Provider</th><th>Card</th><th>Holder</th><th>Status</th>
+              <th class="num">Recharged</th><th class="num">Fuel paid</th><th class="num">Balance</th><th></th>
+            </tr></thead><tbody>
+            ${cards.map((c) => `<tr>
+              <td><b>${esc(c.provider)}</b></td>
+              <td>···${esc(c.cardLast4)}</td>
+              <td>${esc(c.holder || '—')}</td>
+              <td>${statusBadge(c.status)}</td>
+              <td class="num">${money(c.totalRecharged)}</td>
+              <td class="num">${money(c.totalSpent)}</td>
+              <td class="num"><b class="${c.balance < 0 ? 'text-danger' : ''}">${money(c.balance)}</b></td>
+              <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button>
+                ${canManage && c.status === 'active' ? `<button class="btn btn-sm" type="button" data-card-recharge="${c.id}">Recharge</button>` : ''}</td>
+            </tr>`).join('')}
+            </tbody></table>`
+          : '<div class="empty">No fuel cards yet. Click "Add card" to register a BPCL or HPCL card.</div>'}
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><div><h3>Vehicle-wise fuel report</h3><div class="sub">Fuel paid per vehicle, litres, and km per litre from odometer readings</div></div></div>
+      <div class="form-section">
+        <div class="form-grid">
+          <div class="field"><label>Provider</label>
+            <select class="select" name="provider">
+              <option value="">All</option>
+              <option value="BPCL" ${filters.provider === 'BPCL' ? 'selected' : ''}>BPCL</option>
+              <option value="HPCL" ${filters.provider === 'HPCL' ? 'selected' : ''}>HPCL</option>
+            </select></div>
+          <div class="field"><label>From</label><input class="input" type="date" name="from" value="${esc(filters.from)}" /></div>
+          <div class="field"><label>To</label><input class="input" type="date" name="to" value="${esc(filters.to)}" /></div>
+          <div class="field"><label>&nbsp;</label><button class="btn" type="button" data-apply>Apply</button></div>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        ${report.vehicles.length
+          ? `<table class="tbl"><thead><tr>
+              <th>Vehicle</th><th>Cards used</th><th class="num">Fills</th><th class="num">Litres</th>
+              <th class="num">Fuel paid</th><th class="num">KM run</th><th class="num">KM / litre</th>
+            </tr></thead><tbody>
+            ${report.vehicles.map((v) => `<tr>
+              <td><b>${esc(v.regNo || '—')}</b></td>
+              <td>${esc(v.providers)}</td>
+              <td class="num">${v.fills}</td>
+              <td class="num">${Number(v.litres).toFixed(2)}</td>
+              <td class="num">${money(v.amount)}</td>
+              <td class="num">${v.kmRun == null ? '—' : v.kmRun}</td>
+              <td class="num">${v.kmPerLitre == null ? '—' : v.kmPerLitre}</td>
+            </tr>`).join('')}
+            </tbody><tfoot><tr>
+              <th>Total</th><th></th><th class="num">${report.totals.fills}</th>
+              <th class="num">${Number(report.totals.litres).toFixed(2)}</th>
+              <th class="num">${money(report.totals.amount)}</th><th></th><th></th>
+            </tr></tfoot></table>`
+          : '<div class="empty">No fuel fills in this period.</div>'}
+      </div>
+    </div>`;
+
+  ctx.view.querySelector('[data-apply]')?.addEventListener('click', () => {
+    const provider = ctx.view.querySelector('[name="provider"]').value;
+    const from = ctx.view.querySelector('[name="from"]').value;
+    const to = ctx.view.querySelector('[name="to"]').value;
+    const qs = new URLSearchParams();
+    if (provider) qs.set('provider', provider);
+    if (from) qs.set('from', from);
+    if (to) qs.set('to', to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    window.location.hash = `#/fleet/fuel-cards${suffix}`;
+  });
+
+  ctx.view.querySelector('[data-add-card]')?.addEventListener('click', () => {
+    modal({
+      title: 'Add fuel card',
+      subtitle: 'Only the last 4 digits are stored',
+      body: `<div class="form-grid">
+          <div class="field"><label>Provider<span class="req">*</span></label>
+            <select class="select" data-f="provider"><option value="BPCL">BPCL</option><option value="HPCL">HPCL</option></select></div>
+          <div class="field"><label>Last 4 digits<span class="req">*</span></label><input class="input" data-f="cardLast4" maxlength="4" inputmode="numeric" /></div>
+          <div class="field span-2"><label>Card holder</label><input class="input" data-f="holder" placeholder="e.g. Transport Manager" /></div>
+          <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
+        </div>`,
+      footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Add card</button>',
+      onMount(el, close) {
+        el.querySelector('[data-save]').addEventListener('click', async () => {
+          const body = {};
+          el.querySelectorAll('[data-f]').forEach((i) => { body[i.dataset.f] = i.value.trim(); });
+          try {
+            await api.post('/api/fleet/fuel-cards', body);
+            close();
+            toast('Fuel card added.');
+            refresh();
+          } catch (err) {
+            toast(err.message || 'Could not add the card.', 'error');
+          }
+        });
+      },
+    });
+  });
+
+  const openRecharge = (cardId) => {
+    modal({
+      title: 'Record recharge',
+      subtitle: 'Money loaded onto the card',
+      body: `<div class="form-grid">
+          <div class="field"><label>Card<span class="req">*</span></label><select class="select" data-f="cardId">${fuelCardOptions(cards, cardId)}</select></div>
+          <div class="field"><label>Date<span class="req">*</span></label><input class="input" type="date" data-f="date" value="${today()}" /></div>
+          <div class="field"><label>Amount (₹)<span class="req">*</span></label><input class="input" type="number" min="0.01" step="0.01" data-f="amount" /></div>
+          <div class="field"><label>Reference / receipt no</label><input class="input" data-f="reference" /></div>
+          <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
+        </div>`,
+      footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Save recharge</button>',
+      onMount(el, close) {
+        el.querySelector('[data-save]').addEventListener('click', async () => {
+          const get = (k) => el.querySelector(`[data-f="${k}"]`).value.trim();
+          try {
+            await api.post(`/api/fleet/fuel-cards/${get('cardId')}/recharges`, {
+              date: get('date'), amount: get('amount'), reference: get('reference'), remarks: get('remarks'),
+            });
+            close();
+            toast('Recharge recorded.');
+            refresh();
+          } catch (err) {
+            toast(err.message || 'Could not save the recharge.', 'error');
+          }
+        });
+      },
+    });
+  };
+
+  const openFill = (cardId) => {
+    modal({
+      title: 'Record fuel fill',
+      subtitle: 'Fuel bought on a card for one vehicle',
+      body: `<div class="form-grid">
+          <div class="field"><label>Card<span class="req">*</span></label><select class="select" data-f="cardId">${fuelCardOptions(cards, cardId)}</select></div>
+          <div class="field"><label>Vehicle<span class="req">*</span></label><select class="select" data-f="vehicleId">${vehicleOptions(vehicles)}</select></div>
+          <div class="field"><label>Date<span class="req">*</span></label><input class="input" type="date" data-f="date" value="${today()}" /></div>
+          <div class="field"><label>Odometer (km)</label><input class="input" type="number" min="0" step="0.1" data-f="odometerKm" /></div>
+          <div class="field"><label>Litres<span class="req">*</span></label><input class="input" type="number" min="0.01" step="0.01" data-f="quantity" /></div>
+          <div class="field"><label>Rate per litre (₹)<span class="req">*</span></label><input class="input" type="number" min="0.01" step="0.01" data-f="rate" /></div>
+          <div class="field"><label>Amount (₹)</label><input class="input" type="number" min="0.01" step="0.01" data-f="amount" placeholder="Litres × rate if blank" /></div>
+          <div class="field"><label>Bill / slip no</label><input class="input" data-f="billNo" /></div>
+          <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
+        </div>`,
+      footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Save fill</button>',
+      onMount(el, close) {
+        el.querySelector('[data-save]').addEventListener('click', async () => {
+          const get = (k) => el.querySelector(`[data-f="${k}"]`).value.trim();
+          try {
+            await api.post(`/api/fleet/fuel-cards/${get('cardId')}/fills`, {
+              vehicleId: get('vehicleId'), date: get('date'), odometerKm: get('odometerKm'),
+              quantity: get('quantity'), rate: get('rate'), amount: get('amount'), billNo: get('billNo'), remarks: get('remarks'),
+            });
+            close();
+            toast('Fuel fill recorded.');
+            refresh();
+          } catch (err) {
+            toast(err.message || 'Could not save the fill.', 'error');
+          }
+        });
+      },
+    });
+  };
+
+  ctx.view.querySelector('[data-add-fill]')?.addEventListener('click', () => openFill(''));
+
+  ctx.view.querySelectorAll('[data-card-recharge]').forEach((btn) => {
+    btn.addEventListener('click', () => openRecharge(btn.dataset.cardRecharge));
+  });
+
+  ctx.view.querySelectorAll('[data-card-view]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const detail = await api.get(`/api/fleet/fuel-cards/${btn.dataset.cardView}`);
+      const c = detail.card;
+      modal({
+        title: `${c.provider} ···${c.cardLast4}`,
+        subtitle: `Balance ${money(c.balance)} · recharged ${money(c.totalRecharged)} · fuel paid ${money(c.totalSpent)}`,
+        size: 'lg',
+        body: `<h4>Recharges</h4>
+          ${detail.recharges.length
+            ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Date</th><th>Reference</th><th class="num">Amount</th></tr></thead><tbody>
+                ${detail.recharges.map((r) => `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.reference || '—')}</td><td class="num">${money(r.amount)}</td></tr>`).join('')}
+               </tbody></table></div>`
+            : '<div class="small muted">No recharges yet.</div>'}
+          <h4 style="margin-top:14px">Fuel fills</h4>
+          ${detail.fills.length
+            ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Date</th><th>Vehicle</th><th class="num">Litres</th><th class="num">Rate</th><th class="num">Amount</th><th class="num">Odometer</th><th>Bill</th></tr></thead><tbody>
+                ${detail.fills.map((f) => `<tr><td>${fmtDate(f.date)}</td><td>${esc(f.vehicleRegNo || '—')}</td><td class="num">${f.quantity ?? '—'}</td><td class="num">${f.rate ?? '—'}</td><td class="num">${money(f.amount)}</td><td class="num">${f.odometerKm ?? '—'}</td><td>${esc(f.billNo || '—')}</td></tr>`).join('')}
+               </tbody></table></div>`
+            : '<div class="small muted">No fuel fills yet.</div>'}`,
+        footer: '<button class="btn" data-modal-close>Close</button>',
+      });
+    });
+  });
+}

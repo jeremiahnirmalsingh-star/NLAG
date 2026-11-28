@@ -580,6 +580,13 @@ Each phase is additive, independently testable, and must not regress the existin
 - Page numbers use the CSS `@page` margin box `Page X of Y` (`counter(page)` / `counter(pages)`), printed at the bottom right of every page. A fixed in-flow number was rejected because it repeats `1` on every page.
 - The print margin is 0 at the top and 10 mm sides, 14 mm bottom. A zero top margin is what stops Chrome printing its date/time/URL header and footer (verified in headless Chrome: default and header-suppressed output match). The top gap on every page comes from a repeating table header spacer (`rp-print-frame` / `rp-print-top`, 12 mm), so pages 2 onward do not start at the paper edge.
 
+### Fleet fuel cards BPCL / HPCL (delivered)
+- Fleet → **Fuel Cards** (`/fleet/fuel-cards`). Cards are stored with provider (BPCL or HPCL) and the last 4 digits only. A card is not tied to one vehicle; each fill names its vehicle.
+- **Recharges** are money loaded onto a card (`fuel_card_recharges`). **Fuel fills** are stored as `FUEL` rows in `fleet_vehicle_expenses` with `fuel_card_id` set, so they also appear in Fleet expenses. Litres × rate fills the amount when left blank.
+- Card balance = total recharges − fuel paid on the card. Blocked or closed cards cannot take recharges or fills.
+- The **vehicle-wise report** (`/api/fleet/fuel-report`, filters: provider, from, to) lists per vehicle: fills, litres, fuel paid, cards used, km run from odometer readings, and km per litre. It also lists each card's recharges, spend and balance for the period.
+- Writes need the Fleet manager permission (Transport Manager / Supervisor). Viewing needs `fleet.view`. Manual entry only; statement import is not built.
+
 ### PO amendments A1, A2… (delivered)
 - **Create Amendment** (issued or partially received PO, `po.manage`) asks for a mandatory reason and copies the current issued version into a new draft numbered `<PO>-A1`, `-A2`… Each amendment is a separate `purchase_orders` row linked by `amendment_of_po_id` (root PO), `amendment_source_po_id` (version it was copied from), `amendment_no` and `amendment_reason`. Receipts and invoice quantities are reset to zero on the copy.
 - The original PO is never edited. The amendment is changed in the existing draft editor (quantity, rate, delivery date, description, terms, taxes), then issued with the existing Issue action.
