@@ -4,7 +4,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://nlcc-projects.taild9d340.ts.net/api/:path*"
+      "destination": "https://nlagc.up.railway.app/api/:path*"
     }
   ],
   "headers": [
