@@ -59,6 +59,7 @@ export async function renderFuelCards(ctx) {
         ${cards.length
           ? `<table class="tbl"><thead><tr>
               <th>Provider</th><th>Card</th><th>Holder</th><th>Status</th>
+              <th class="num">Min balance</th>
               <th class="num">Recharged</th><th class="num">Fuel paid</th><th class="num">Balance</th><th></th>
             </tr></thead><tbody>
             ${cards.map((c) => `<tr>
@@ -66,9 +67,10 @@ export async function renderFuelCards(ctx) {
               <td>···${esc(c.cardLast4)}</td>
               <td>${esc(c.holder || '—')}</td>
               <td>${statusBadge(c.status)}</td>
+              <td class="num">${money(c.minBalance || 0)}</td>
               <td class="num">${money(c.totalRecharged)}</td>
               <td class="num">${money(c.totalSpent)}</td>
-              <td class="num"><b class="${c.balance < 0 ? 'text-danger' : ''}">${money(c.balance)}</b></td>
+              <td class="num"><b class="${c.balance < 0 || (c.minBalance > 0 && c.balance <= c.minBalance) ? 'text-danger' : ''}">${money(c.balance)}</b></td>
               <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button>
                 ${canManage && c.status === 'active' ? `<button class="btn btn-sm" type="button" data-card-recharge="${c.id}">Recharge</button>` : ''}</td>
             </tr>`).join('')}
@@ -134,8 +136,9 @@ export async function renderFuelCards(ctx) {
       subtitle: 'Only the last 4 digits are stored',
       body: `<div class="form-grid">
           <div class="field"><label>Provider<span class="req">*</span></label>
-            <select class="select" data-f="provider"><option value="BPCL">BPCL</option><option value="HPCL">HPCL</option></select></div>
+            <select class="select" data-f="provider">${(meta.providers || ['BPCL', 'HPCL']).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
           <div class="field"><label>Last 4 digits<span class="req">*</span></label><input class="input" data-f="cardLast4" maxlength="4" inputmode="numeric" /></div>
+          <div class="field"><label>Minimum balance for reminder (₹)</label><input class="input" type="number" min="0" step="0.01" data-f="minBalance" placeholder="0" /></div>
           <div class="field span-2"><label>Card holder</label><input class="input" data-f="holder" placeholder="e.g. Transport Manager" /></div>
           <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
         </div>`,

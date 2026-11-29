@@ -277,6 +277,7 @@ function ensureFleetSchema(db) {
   addColumn('fleet_driver_attendance', 'gps_lng', 'REAL');
   addColumn('fleet_driver_attendance', 'selfie_path', "TEXT NOT NULL DEFAULT ''");
   addColumn('fleet_vehicle_expenses', 'unit_id', 'INTEGER REFERENCES units(id)');
+  addColumn('fleet_vehicle_expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'");
 
   /* Older databases have a status CHECK that only allows four states. Rebuild
      once, preserving every row and all additive columns, so Hold and Senior
@@ -402,9 +403,19 @@ function ensureFleetSchema(db) {
 
     /* Fuel cards issued by BPCL and HPCL. Only the last 4 digits are stored.
        A card is not tied to one vehicle; each fuel fill names its vehicle. */
-    CREATE TABLE IF NOT EXISTS fuel_cards (
+    /* Provider master: BPCL and HPCL seeded; more providers can be added. */
+    CREATE TABLE IF NOT EXISTS fuel_card_providers (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      provider    TEXT NOT NULL CHECK (provider IN ('BPCL','HPCL')),
+      name        TEXT NOT NULL UNIQUE,
+      active      INTEGER NOT NULL DEFAULT 1,
+      created_at  TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS fuel_cards (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider_id   INTEGER REFERENCES fuel_card_providers(id),
+      min_balance   REAL NOT NULL DEFAULT 0,
+      provider    TEXT NOT NULL,
       card_last4  TEXT NOT NULL,
       holder      TEXT NOT NULL DEFAULT '',
       status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','closed')),
@@ -431,6 +442,11 @@ function ensureFleetSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_fuel_card_recharges_card ON fuel_card_recharges(card_id, recharge_date);
     CREATE INDEX IF NOT EXISTS idx_fleet_expenses_fuel_card ON fleet_vehicle_expenses(fuel_card_id);
   `);
+
+  /* Seed the known providers; add more any time. */
+  const nowProvider = new Date().toISOString();
+  db.prepare('INSERT OR IGNORE INTO fuel_card_providers(name, active, created_at) VALUES (?, 1, ?)').run('BPCL', nowProvider);
+  db.prepare('INSERT OR IGNORE INTO fuel_card_providers(name, active, created_at) VALUES (?, 1, ?)').run('HPCL', nowProvider);
 
   /* Audited marker for the shared-master design. INSERT OR IGNORE keeps restarts
      repeat-safe and never overwrites an administrator's settings. */

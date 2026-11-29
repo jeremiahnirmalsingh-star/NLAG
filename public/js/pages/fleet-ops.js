@@ -15,14 +15,22 @@ const otherCost = (costs) => ['REPAIR', 'TYRE', 'TAX', 'OTHER']
 export async function renderOperations(ctx) {
   ctx.view.innerHTML = '<div class="empty">Loading fleet operations…</div>';
   const tab = ctx.route.query.tab || 'trips';
-  const [meta, costs, expensesRes, bookingsRes] = await Promise.all([
+  const [meta, costs, expensesRes, bookingsRes, fuelCardsRes] = await Promise.all([
     api.get('/api/fleet/meta'),
     api.get('/api/fleet/trip-costs'),
     api.get('/api/fleet/expenses'),
     api.get('/api/fleet/bookings'),
+    api.get('/api/fleet/fuel-cards').catch(() => ({ cards: [] })),
   ]);
 
   const canManage = !!meta.permissions?.manageBookings;
+  const fuelCards = (fuelCardsRes.cards || []).filter((c) => c.status === 'active');
+  const PAYMENT_METHODS = [
+    { value: 'fuel_card', label: 'Fuel card (BPCL / HPCL)' },
+    { value: 'cash', label: 'Cash' },
+    { value: 'credit_card', label: 'Credit card' },
+    { value: 'other', label: 'Other' },
+  ];
   const categories = expensesRes.categories || [];
   const vehicles = expensesRes.vehicles || meta.vehicles || [];
   const expenses = expensesRes.expenses || [];
@@ -218,15 +226,122 @@ export async function renderOperations(ctx) {
         ${field({ label: 'Rate per unit (₹)', name: 'rate', type: 'number', value: record?.rate ?? '', attrs: 'min="0" step="0.01"' })}
         ${field({ label: 'Vendor / garage / driver', name: 'vendor', value: record?.vendor || '', placeholder: 'e.g. Indian Oil, MG Road garage' })}
         ${field({ label: 'Bill / reference no.', name: 'billNo', value: record?.billNo || '' })}
-        ${field({ label: 'Odometer (km)', name: 'odometerKm', type: 'number', value: record?.odometerKm ?? '', attrs: 'min="0" step="0.01"' })}
+        ${field({ label: 'Odometer (km)', name: 'odometerKm', type: 'number', value: record?.odometerKm ?? '', attrs: 'min="0" step="0.01"', required: record?.category === 'FUEL', hint: record?.category === 'FUEL' ? 'Required for fuel; cannot be below the last reading for this vehicle.' : '' })}
+        ${field({
+          label: 'Payment method', name: 'paymentMethod', type: 'select',
+          value: record?.paymentMethod || 'cash',
+          options: PAYMENT_METHODS,
+        })}
+        <div class="field" data-fuel-card-field>
+          ${field({
+            label: 'Fuel card', name: 'fuelCardId', type: 'select',
+            value: record?.fuelCardId || '',
+            options: [{ value: '', label: '— Select card —' }, ...fuelCards.map((c) => ({ value: c.id, label: `${c.provider} ···${c.cardLast4}` }))],
+          })}
+          <div class="hint" data-card-balance>Card balance is shown for fuel-card payments. <a href="#/fleet/fuel-cards">Manage cards</a></div>
+        </div>
         ${field({ label: 'Remarks', name: 'remarks', type: 'textarea', span: true, value: record?.remarks || '', placeholder: 'Optional details' })}
       </div><div class="alert alert-danger hidden" data-err></div></form>`,
       footer: `<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Save expense</button>`,
       onMount(el, close) {
+        const formEl = el.querySelector('#fleet-expense-form');
+        const cardField = el.querySelector('[data-fuel-card-field]');
+        const balanceLine = el.querySelector('[data-card-balance]');
+        const paymentSel = el.querySelector('[name="paymentMethod"]');
+        const cardSel = el.querySelector('[name="fuelCardId"]');
+        const amountInput = el.querySelector('[name="amount"]');
+        const qtyInput = el.querySelector('[name="quantity"]');
+        const rateInput = el.querySelector('[name="rate"]');
+        const odoInput = el.querySelector('[name="odometerKm"]');
+        const catSel = el.querySelector('[name="category"]');
+        const vehicleSel = el.querySelector('[name="vehicleId"]');
+
+        const cardBalance = (id) => {
+          const c = fuelCards.find((x) => String(x.id) === String(id));
+          return c ? Number(c.balance) || 0 : null;
+        };
+
+        const syncCardField = () => {
+          const show = paymentSel.value === 'fuel_card';
+          cardField.style.display = show ? '' : 'none';
+          if (balanceLine) {
+            const manage = 'Card balance is shown for fuel-card payments. <a href="#/fleet/fuel-cards">Manage cards</a>';
+            if (!show) { balanceLine.innerHTML = manage; return; }
+            const bal = cardBalance(cardSel.value);
+            if (bal == null) { balanceLine.innerHTML = `Pick a card to see its balance. ${manage}`; return; }
+            const amount = Number(amountInput.value) || 0;
+            const after = bal - amount;
+            const warn = after < 0 ? ` <b>Would exceed balance by ${money(-after)}.</b>` : '';
+            balanceLine.innerHTML = `Balance ${money(bal)} · after this payment ${money(after)}.${warn} ${manage}`;
+          }
+        };
+
+        const syncOdometerRequired = () => {
+          const fuel = catSel.value === 'FUEL';
+          odoInput.required = fuel;
+          odoInput.setAttribute('aria-required', fuel ? 'true' : 'false');
+        };
+
+        /* Fuel total = litres × rate. Manual amount is only editable for non-fuel. */
+        const autoCalcFuelAmount = () => {
+          if (catSel.value !== 'FUEL') return;
+          const q = Number(qtyInput.value) || 0;
+          const r = Number(rateInput.value) || 0;
+          amountInput.value = q > 0 && r > 0 ? String(Math.round(q * r * 100) / 100) : amountInput.value;
+          syncCardField();
+        };
+
+        paymentSel.addEventListener('change', syncCardField);
+        cardSel.addEventListener('change', syncCardField);
+        amountInput.addEventListener('input', syncCardField);
+        catSel.addEventListener('change', () => { syncOdometerRequired(); syncCardField(); });
+        qtyInput.addEventListener('input', autoCalcFuelAmount);
+        rateInput.addEventListener('input', autoCalcFuelAmount);
+        syncOdometerRequired();
+        syncCardField();
+
+        /* Odometer not below the last reading for this vehicle. */
+        const lastOdometerFor = (vehicleId) => {
+          let max = null;
+          for (const e of expenses) {
+            if (String(e.vehicleId) === String(vehicleId) && e.odometerKm != null && e.id !== record?.id) {
+              max = max == null ? Number(e.odometerKm) : Math.max(max, Number(e.odometerKm));
+            }
+          }
+          return max;
+        };
+        vehicleSel.addEventListener('change', syncOdometerRequired);
+
         el.querySelector('[data-save]').addEventListener('click', async () => {
           const err = el.querySelector('[data-err]');
           err.classList.add('hidden');
-          const values = serializeForm(el.querySelector('#fleet-expense-form'));
+          const values = serializeForm(formEl);
+
+          if (values.category === 'FUEL') {
+            if (values.odometerKm === '' || values.odometerKm == null) {
+              err.textContent = 'Odometer is required for fuel expenses.';
+              err.classList.remove('hidden');
+              return;
+            }
+            const km = Number(values.odometerKm);
+            const last = lastOdometerFor(values.vehicleId);
+            if (last != null && km < last) {
+              err.textContent = `Odometer ${km} is below the last reading (${last}) for this vehicle.`;
+              err.classList.remove('hidden');
+              return;
+            }
+            /* Recompute total from litres × rate. */
+            const q = Number(values.quantity) || 0;
+            const r = Number(values.rate) || 0;
+            if (q > 0 && r > 0) values.amount = String(Math.round(q * r * 100) / 100);
+          }
+
+          if (values.paymentMethod === 'fuel_card' && !values.fuelCardId) {
+            err.textContent = 'Choose the fuel card used for this payment.';
+            err.classList.remove('hidden');
+            return;
+          }
+
           try {
             if (record) await api.put(`/api/fleet/expenses/${record.id}`, values);
             else await api.post('/api/fleet/expenses', values);

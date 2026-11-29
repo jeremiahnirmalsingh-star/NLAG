@@ -15,6 +15,7 @@ const {
   audit, notify, nowIso, nextSequence, badRequest, round2,
 } = require('../util');
 const { transaction, rowOr404 } = require('../procurement/shared');
+const { fuelCardBalanceAlerts } = require('../fleet/fuel-alerts');
 
 /* People and departments are common ABMDAS masters. Fleet Masters only owns
    trip-specific data: saved map points and vehicles. The old `areas` key is
@@ -339,8 +340,23 @@ function expenseOut(db, row) {
     billNo: row.bill_no || '',
     odometerKm: row.odometer_km == null ? null : Number(row.odometer_km),
     remarks: row.remarks || '',
+    paymentMethod: row.payment_method || 'cash',
+    fuelCardId: row.fuel_card_id || null,
     createdAt: row.created_at,
   };
+}
+
+const PAYMENT_METHODS = ['fuel_card', 'cash', 'credit_card', 'other'];
+
+function fuelCardPayment(db, body, paymentMethod) {
+  const raw = body.fuelCardId;
+  if (paymentMethod !== 'fuel_card') return null;
+  const cardId = Number(raw);
+  if (!Number.isInteger(cardId) || cardId <= 0) throw badRequest('Choose the fuel card used for this payment.');
+  const card = db.prepare('SELECT id, status FROM fuel_cards WHERE id = ? AND deleted_at IS NULL').get(cardId);
+  if (!card) throw badRequest('Choose a valid fuel card.');
+  if (card.status !== 'active') throw badRequest('Only active cards can be used.');
+  return cardId;
 }
 
 function expenseValues(db, body, unitIds = null) {
@@ -371,6 +387,12 @@ function expenseValues(db, body, unitIds = null) {
     bill_no: text(b.billNo, 100),
     odometer_km: decimal(b.odometerKm, 'Odometer'),
     remarks: text(b.remarks, 500),
+    payment_method: PAYMENT_METHODS.includes(text(b.paymentMethod, 20).toLowerCase())
+      ? text(b.paymentMethod, 20).toLowerCase()
+      : 'cash',
+    fuel_card_id: fuelCardPayment(db, b, PAYMENT_METHODS.includes(text(b.paymentMethod, 20).toLowerCase())
+      ? text(b.paymentMethod, 20).toLowerCase()
+      : 'cash'),
   };
 }
 
@@ -2454,6 +2476,7 @@ module.exports = function registerFleetRoutes(router) {
     const id = Number(result.lastInsertRowid);
     const out = expenseOut(ctx.db, ctx.db.prepare('SELECT * FROM fleet_vehicle_expenses WHERE id = ?').get(id));
     audit(ctx, 'CREATE', 'fleet_expense', id, null, out);
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
     return { id, expense: out };
   });
 
@@ -2474,6 +2497,7 @@ module.exports = function registerFleetRoutes(router) {
       .run(...Object.values(values), nowIso(), id);
     const updated = ctx.db.prepare('SELECT * FROM fleet_vehicle_expenses WHERE id = ?').get(id);
     audit(ctx, 'UPDATE', 'fleet_expense', id, expenseOut(ctx.db, existing), expenseOut(ctx.db, updated));
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
     return { ok: true, expense: expenseOut(ctx.db, updated) };
   });
 
@@ -2490,6 +2514,7 @@ module.exports = function registerFleetRoutes(router) {
       .prepare('UPDATE fleet_vehicle_expenses SET deleted_at = ?, deleted_by = ? WHERE id = ?')
       .run(now, ctx.user.id, id);
     audit(ctx, 'DELETE', 'fleet_expense', id, expenseOut(ctx.db, existing), { deletedAt: now });
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
     return { ok: true };
   });
 
@@ -2664,6 +2689,14 @@ module.exports = function registerFleetRoutes(router) {
   const FUEL_PROVIDERS = ['BPCL', 'HPCL'];
   const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
 
+  function activeProviders(db) {
+    try {
+      return db.prepare('SELECT name FROM fuel_card_providers WHERE active = 1 ORDER BY name').all().map((r) => r.name);
+    } catch {
+      return FUEL_PROVIDERS.slice();
+    }
+  }
+
   function fuelCardRow(ctx, id) {
     const row = ctx.db.prepare('SELECT * FROM fuel_cards WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!row || (row.unit_id && !unitVisible(ctx.unitIds, row.unit_id))) {
@@ -2677,7 +2710,7 @@ module.exports = function registerFleetRoutes(router) {
       .prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM fuel_card_recharges WHERE card_id = ? AND deleted_at IS NULL')
       .get(row.id).n;
     const spent = db
-      .prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM fleet_vehicle_expenses WHERE fuel_card_id = ? AND deleted_at IS NULL')
+      .prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM fleet_vehicle_expenses WHERE fuel_card_id = ? AND payment_method = 'fuel_card' AND deleted_at IS NULL")
       .get(row.id).n;
     return {
       id: row.id,
@@ -2686,6 +2719,7 @@ module.exports = function registerFleetRoutes(router) {
       holder: row.holder || '',
       status: row.status,
       remarks: row.remarks || '',
+      minBalance: round2(Number(row.min_balance) || 0),
       totalRecharged: round2(Number(recharged) || 0),
       totalSpent: round2(Number(spent) || 0),
       balance: round2((Number(recharged) || 0) - (Number(spent) || 0)),
@@ -2711,7 +2745,7 @@ module.exports = function registerFleetRoutes(router) {
       .all();
     return {
       cards: rows.map((row) => fuelCardOut(ctx.db, row)),
-      providers: FUEL_PROVIDERS,
+      providers: activeProviders(ctx.db),
       vehicles: masterRows(ctx.db, 'vehicles', ctx.unitIds),
       canManage: canManageFleet(ctx.db, ctx.user),
     };
@@ -2720,17 +2754,22 @@ module.exports = function registerFleetRoutes(router) {
   router.post('/api/fleet/fuel-cards', async (ctx) => {
     requireFleetManager(ctx);
     const b = ctx.body || {};
-    const provider = text(b.provider, 10).toUpperCase();
-    if (!FUEL_PROVIDERS.includes(provider)) throw badRequest('Choose BPCL or HPCL.');
+    const provider = text(b.provider, 100).toUpperCase();
+    if (!activeProviders(ctx.db).map((p) => p.toUpperCase()).includes(provider)) throw badRequest('Choose a known provider.');
     const last4 = text(b.cardLast4, 4);
     if (!/^\d{4}$/.test(last4)) throw badRequest('Enter the last 4 digits of the card.');
     const now = nowIso();
+    let providerId = null;
+    try {
+      providerId = ctx.db.prepare('SELECT id FROM fuel_card_providers WHERE UPPER(name) = ?').get(provider)?.id ?? null;
+    } catch { providerId = null; }
+    const minBalance = Number(b.minBalance) > 0 ? round2(Number(b.minBalance)) : 0;
     const result = ctx.db
       .prepare(
-        `INSERT INTO fuel_cards(provider, card_last4, holder, status, unit_id, remarks, created_by, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO fuel_cards(provider, provider_id, min_balance, card_last4, holder, status, unit_id, remarks, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
       )
-      .run(provider, last4, text(b.holder, 200), 'active', ctx.unitIds[0] ?? null, text(b.remarks, 500), ctx.user.id, now, now);
+      .run(provider, providerId, minBalance, last4, text(b.holder, 200), 'active', ctx.unitIds[0] ?? null, text(b.remarks, 500), ctx.user.id, now, now);
     const id = Number(result.lastInsertRowid);
     audit(ctx, 'CREATE', 'fuel_card', id, null, { provider, cardLast4: last4 });
     return { id, card: fuelCardOut(ctx.db, fuelCardRow(ctx, id)) };
@@ -2742,12 +2781,16 @@ module.exports = function registerFleetRoutes(router) {
     const b = ctx.body || {};
     const status = b.status === undefined ? existing.status : text(b.status, 20).toLowerCase();
     if (!['active', 'blocked', 'closed'].includes(status)) throw badRequest('Choose a valid card status.');
+    const minBalance = b.minBalance === undefined
+      ? round2(Number(existing.min_balance) || 0)
+      : (Number(b.minBalance) > 0 ? round2(Number(b.minBalance)) : 0);
     ctx.db
-      .prepare('UPDATE fuel_cards SET status = ?, holder = ?, remarks = ?, updated_at = ? WHERE id = ?')
+      .prepare('UPDATE fuel_cards SET status = ?, holder = ?, remarks = ?, min_balance = ?, updated_at = ? WHERE id = ?')
       .run(
         status,
         b.holder === undefined ? existing.holder : text(b.holder, 200),
         b.remarks === undefined ? existing.remarks : text(b.remarks, 500),
+        minBalance,
         nowIso(),
         existing.id
       );
@@ -2792,6 +2835,7 @@ module.exports = function registerFleetRoutes(router) {
       .run(card.id, date, amount, text(b.reference, 100), text(b.remarks, 500), ctx.user.id, now);
     const id = Number(result.lastInsertRowid);
     audit(ctx, 'CREATE', 'fuel_card_recharge', id, null, { cardId: card.id, date, amount });
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
     return { id, card: fuelCardOut(ctx.db, card) };
   });
 
@@ -2820,6 +2864,7 @@ module.exports = function registerFleetRoutes(router) {
       ctx.unitIds
     );
     values.fuel_card_id = card.id;
+    values.payment_method = 'fuel_card';
     const now = nowIso();
     const columns = [...Object.keys(values), 'created_by', 'created_at', 'updated_at'];
     const result = ctx.db
@@ -2828,6 +2873,7 @@ module.exports = function registerFleetRoutes(router) {
     const id = Number(result.lastInsertRowid);
     const fill = fuelFillOut(ctx.db, ctx.db.prepare('SELECT * FROM fleet_vehicle_expenses WHERE id = ?').get(id));
     audit(ctx, 'CREATE', 'fleet_expense', id, null, fill);
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
     return { id, fill, card: fuelCardOut(ctx.db, card) };
   });
 
@@ -2903,7 +2949,7 @@ module.exports = function registerFleetRoutes(router) {
                    WHERE card_id = ? AND deleted_at IS NULL ${from ? 'AND recharge_date >= ?' : ''} ${to ? 'AND recharge_date <= ?' : ''}`)
         .get(row.id, ...(from ? [from] : []), ...(to ? [to] : [])).n;
       const spentInRange = fills
-        .filter((f) => f.fuel_card_id === row.id)
+        .filter((f) => f.fuel_card_id === row.id && f.payment_method === 'fuel_card')
         .reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
       return { ...fuelCardOut(ctx.db, row), rechargedInRange: round2(Number(recharged) || 0), spentInRange: round2(spentInRange) };
     });
