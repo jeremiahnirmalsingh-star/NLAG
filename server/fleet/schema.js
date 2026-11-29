@@ -278,6 +278,8 @@ function ensureFleetSchema(db) {
   addColumn('fleet_driver_attendance', 'selfie_path', "TEXT NOT NULL DEFAULT ''");
   addColumn('fleet_vehicle_expenses', 'unit_id', 'INTEGER REFERENCES units(id)');
   addColumn('fleet_vehicle_expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'");
+  addColumn('fuel_cards', 'provider_id', 'INTEGER REFERENCES fuel_card_providers(id)');
+  addColumn('fuel_cards', 'min_balance', 'REAL NOT NULL DEFAULT 0');
 
   /* Older databases have a status CHECK that only allows four states. Rebuild
      once, preserving every row and all additive columns, so Hold and Senior
@@ -413,8 +415,6 @@ function ensureFleetSchema(db) {
 
     CREATE TABLE IF NOT EXISTS fuel_cards (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
-      provider_id   INTEGER REFERENCES fuel_card_providers(id),
-      min_balance   REAL NOT NULL DEFAULT 0,
       provider    TEXT NOT NULL,
       card_last4  TEXT NOT NULL,
       holder      TEXT NOT NULL DEFAULT '',
