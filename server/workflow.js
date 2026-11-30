@@ -77,12 +77,29 @@ function buildStages(db, { table, foreignKey, id, amount, creatorUserId, exclude
 }
 
 function buildBillStages(db, billId, amount, creatorUserId) {
+  /* A bill entered by the Administrative Assistant is already checked at
+     entry. It must not go through departmental approval; only the normal
+     Administrator (and, where configured, Pastor) stages remain. */
+  const creator = creatorUserId
+    ? db
+        .prepare(
+          `SELECT r.code AS role_code
+             FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE u.id = ?`
+        )
+        .get(Number(creatorUserId))
+    : null;
+  const excludeRoleCodes =
+    creator && creator.role_code === 'admin_assistant'
+      ? ['dept_approver', 'department_head']
+      : [];
   return buildStages(db, {
     table: 'bill_stages',
     foreignKey: 'bill_id',
     id: billId,
     amount,
     creatorUserId,
+    excludeRoleCodes,
   });
 }
 

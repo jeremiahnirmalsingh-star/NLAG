@@ -259,7 +259,9 @@ function billDetail(ctx, id) {
     )
     .get(id);
   if (!b) throw new HttpError(404, 'Bill not found.');
-  if (!ctx.unitIds.includes(Number(b.unit_id))) {
+  /* The person who entered the bill must always be able to open it, even if
+     the bill's unit is not currently selected in the unit picker. */
+  if (!ctx.unitIds.includes(Number(b.unit_id)) && Number(b.created_by) !== Number(ctx.user.id)) {
     throw new HttpError(404, 'Bill not found.');
   }
 
@@ -880,10 +882,11 @@ module.exports = function registerBillRoutes(router) {
       where.push('b.unit_id = ?');
       params.push(Number(q.unitId));
     }
-    /* Administrator level and above see every unit; others see only their own. */
+    /* Administrator level and above see every unit; others see only their own.
+       A creator always sees bills they entered, regardless of the unit picker. */
     const unitIdList = ctx.unitIds.length ? ctx.unitIds : [0];
-    where.push(`b.unit_id IN (${unitIdList.map(() => '?').join(',')})`);
-    params.push(...unitIdList);
+    where.push(`(b.unit_id IN (${unitIdList.map(() => '?').join(',')}) OR b.created_by = ?)`);
+    params.push(...unitIdList, ctx.user.id);
     if (q.pendingForMe === '1') {
       where.push(`b.status = 'pending' AND EXISTS (
         SELECT 1 FROM bill_stages bs WHERE bs.bill_id = b.id AND bs.status = 'pending'
