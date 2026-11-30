@@ -241,6 +241,7 @@ async function refreshShell() {
 /* ------------------------------------------------------------------ */
 function renderLogin(message = '') {
   shellReady = false;
+  document.body.classList.remove('nav-open');
   const app = document.getElementById('app');
   app.innerHTML = `
     <div class="auth-page">
@@ -351,17 +352,51 @@ function navHtml() {
   }).join('');
 }
 
+/* Mobile side panel (off-canvas navigation). Kept outside renderShell so the
+   global Escape/resize handlers can always find the current shell elements. */
+function setSidebarOpen(open) {
+  const sidebar = document.getElementById('sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const toggle = document.querySelector('[data-menu-toggle]');
+  const active = !!sidebar && open;
+  if (sidebar) sidebar.classList.toggle('open', active);
+  document.body.classList.toggle('nav-open', active);
+  if (backdrop) {
+    backdrop.hidden = !active;
+    backdrop.classList.toggle('show', active);
+  }
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', active ? 'true' : 'false');
+    toggle.setAttribute('aria-label', active ? 'Close menu' : 'Open menu');
+  }
+}
+
+let shellGlobalsBound = false;
+function bindShellGlobalListeners() {
+  if (shellGlobalsBound) return;
+  shellGlobalsBound = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('sidebar')?.classList.contains('open')) {
+      setSidebarOpen(false);
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 1024) setSidebarOpen(false);
+  });
+}
+
 function renderShell() {
-  const app = document.getElementById('app');
-  app.innerHTML = `
+  document.body.classList.remove('nav-open');
+  const app = document.getElementById('app');  app.innerHTML = `
     <div class="app">
-      <aside class="sidebar" id="sidebar">
+      <aside class="sidebar" id="sidebar" aria-label="Main navigation">
         <div class="brand">
           <div class="brand-mark"><img src="/img/logo.png?v=2" alt="Logo" style="width:100%;height:100%;object-fit:contain;display:block" /></div>
           <div class="brand-text">
             <strong>New Life Assembly of God Community</strong>
             <span>${esc(state.settings.orgName || 'New Life AG Church')}</span>
           </div>
+          <button class="icon-btn sidebar-close" type="button" data-menu-close aria-label="Close menu">${icon('x')}</button>
         </div>
         <nav class="nav">${navHtml()}</nav>
         <div class="sidebar-foot">
@@ -369,9 +404,10 @@ function renderShell() {
           v1.0 &middot; Secure internal system
         </div>
       </aside>
+      <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
       <div class="main">
         <header class="topbar">
-          <button class="icon-btn hamburger" data-menu-toggle aria-label="Menu">${icon('menu')}</button>
+          <button class="icon-btn hamburger" data-menu-toggle aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">${icon('menu')}</button>
           <div class="crumbs" id="crumbs"><b>Dashboard</b></div>
           <div class="top-search">
             ${icon('search')}
@@ -405,14 +441,17 @@ function renderShell() {
       </div>
     </div>`;
 
-  document.getElementById('menu-toggle')?.addEventListener('click', () => {});
   document.querySelector('[data-menu-toggle]').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.toggle('open');
+    const sidebar = document.getElementById('sidebar');
+    setSidebarOpen(!sidebar.classList.contains('open'));
   });
+  document.querySelector('[data-menu-close]')?.addEventListener('click', () => setSidebarOpen(false));
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setSidebarOpen(false));
 
   document.querySelectorAll('.nav a').forEach((a) => {
-    a.addEventListener('click', () => document.getElementById('sidebar').classList.remove('open'));
+    a.addEventListener('click', () => setSidebarOpen(false));
   });
+  bindShellGlobalListeners();
 
   const search = document.getElementById('global-search');
   search.addEventListener('keydown', (e) => {
