@@ -46,6 +46,7 @@ require('./routes/fleet')(router);
 require('./routes/common-masters').registerCommonMastersRoutes(router);
 require('./routes/documents')(router);
 require('./routes/bills')(router);
+require('./bills/payment-register').registerPaymentRegisterRoutes(router);
 require('./routes/advances')(router);
 require('./routes/imprests')(router);
 require('./routes/reimbursements')(router);

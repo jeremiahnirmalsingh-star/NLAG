@@ -1434,6 +1434,13 @@ syncContinuousPoSequence();
 /* Additive Fleet Desk module schema (vehicle booking and trip management). */
 require('./fleet/schema').ensureFleetSchema(db);
 
+/* Payment register: tables first, then the batch link columns on bills and advances. */
+{
+  const register = require('./bills/payment-register');
+  register.createPaymentRegisterTables(db);
+  register.ensurePaymentRegisterSchema(db);
+}
+
 /* Additive shared services used by core, Procurement and Fleet Desk. */
 require('./common/schema').ensureCommonSchema(db);
 require('./common/masters-schema').ensureCommonMastersSchema(db);

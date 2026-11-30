@@ -46,6 +46,7 @@ import * as vendorEvaluationsPage from './pages/vendor-evaluations.js';
 import * as advancesPage from './pages/advances.js';
 import * as imprestsPage from './pages/imprests.js';
 import * as approvalsPage from './pages/approvals.js';
+import * as paymentRegisterPage from './pages/payment-register.js';
 import * as handoverPage from './pages/handover.js';
 import * as reportsPage from './pages/reports.js';
 import * as adminPage from './pages/admin.js';
@@ -72,6 +73,7 @@ const NAV = [
     items: [
       { path: '/bills', label: 'Bills', icon: 'file', permission: 'bill.view' },
       { path: '/approvals', label: 'Approvals', icon: 'checkSquare', permission: 'bill.approve', badge: 'approvals' },
+      { path: '/payment-register', label: 'Payment Register', icon: 'wallet', permission: 'bill.approve' },
     ],
   },
   {
@@ -147,6 +149,7 @@ const TITLES = {
   '/': 'Dashboard',
   '/bills': 'Bills',
   '/approvals': 'Approvals',
+  '/payment-register': 'Payment Register',
   '/vendors': 'Vendors',
   '/advances': 'Advance Register',
   '/imprests': 'Imprests',
@@ -690,6 +693,10 @@ async function routePage(route, ctx) {
   if (p[0] === 'approvals') {
     if (!guard('bill.approve')) return;
     return approvalsPage.render(ctx);
+  }
+  if (p[0] === 'payment-register') {
+    if (!guard('bill.approve')) return;
+    return paymentRegisterPage.render(ctx);
   }
   if (p[0] === 'vendors') {
     if (!guard('vendor.view')) return;
