@@ -663,6 +663,7 @@ export async function renderForm(ctx, options = {}) {
                     ${field({ label: 'Vendor', name: 'vendorId', type: 'select', required: true, value: '', options: [{ value: '', label: '\u2014 Select vendor \u2014' }, ...vendors.map((v) => ({ value: v.id, label: `${v.name} (${v.code})` }))] })}
                     <button class="btn btn-sm" type="button" data-add-vendor style="margin-top:4px">+ New vendor</button>
                     ${field({ label: 'Department', name: 'departmentId', type: 'select', value: '', span: true, options: [{ value: '', label: '\u2014 No department \u2014' }, ...departments.map((d) => ({ value: d.id, label: d.code ? `${d.code} · ${d.name}` : d.name }))] })}
+                    ${field({ label: 'Reference', name: 'reference', value: '', span: true, placeholder: 'Manually entered reference, printed on the PO' })}
                   </div>
                   <div class="help-block">A direct purchase order is not linked to a requisition, RFQ or comparative statement.</div>
                 </div>
@@ -725,7 +726,6 @@ export async function renderForm(ctx, options = {}) {
                 ${field({ label: 'Delivery Terms', name: 'deliveryTerms', value: '', span: true, placeholder: 'Place and mode of delivery' })}
                 ${field({ label: 'Terms & conditions', name: 'terms', type: 'textarea', value: '', span: true })}
                 ${field({ label: 'Notes', name: 'notes', type: 'textarea', value: '', span: true })}
-                ${field({ label: 'Reference', name: 'reference', value: '', span: true, placeholder: 'Manually entered reference, printed on the PO' })}
               </div>
             </div>
           </div>
