@@ -1983,7 +1983,7 @@ export async function renderGrnList(ctx) {
               <thead><tr><th>GRN</th><th>Purchase order</th><th>Vendor</th><th>Received</th><th>Store</th><th class="num">Items</th><th>Status</th><th></th></tr></thead>
               <tbody>${rows.map((g) => `<tr>
                 <td><a class="strong" href="#/grns/${g.id}">${esc(g.grnNo)}</a>${g.challanNo ? `<div class="small muted">Challan ${esc(g.challanNo)}</div>` : ''}</td>
-                <td><a href="#/purchase-orders/${g.poId}">${esc(g.poNo)}</a></td>
+                <td>${g.poId ? `<a href="#/purchase-orders/${g.poId}">${esc(g.poNo)}</a>` : '<span class="muted">Direct</span>'}</td>
                 <td>${esc(g.vendorName)}<div class="small muted mono">${esc(g.vendorCode)}</div></td>
                 <td class="small">${fmtDate(g.receivedDate)}<div class="small muted">${esc(g.receivedByName)}</div></td>
                 <td class="small">${esc(g.storeName || '\u2014')}</td>
@@ -1993,7 +1993,7 @@ export async function renderGrnList(ctx) {
               </tr>`).join('')}</tbody></table>`
           : emptyState(
               'No goods receipts found',
-              'Record a receipt against an issued purchase order.',
+              'Record a receipt against an issued purchase order, or enter a direct receipt with no purchase order.',
               can('grn.manage') ? '<a class="btn btn-sm btn-primary" href="#/grns/new">New Receipt</a>' : '',
               'database'
             )}
@@ -2118,6 +2118,53 @@ function fillBinOptions(container, bins, storeId) {
   });
 }
 
+function grnDirectLineRow(items) {
+  return `<tr data-grn-line data-po-item="" data-direct="1" data-unit-price="0" data-discpct="0" data-disamt="0" data-taxrate="0" data-taxinc="0">
+    <td><select class="select" data-direct-item><option value="">\u2014 Select item \u2014</option>${items.map((i) => `<option value="${i.id}" data-price="${esc(i.standardCost || 0)}">${esc(i.name)}${i.itemCode ? ` (${esc(i.itemCode)})` : ''}</option>`).join('')}</select></td>
+    <td class="num">\u2014</td><td class="num">\u2014</td>
+    <td><input class="input" data-received type="number" min="0" step="0.01" value="0" /></td>
+    <td><input class="input" data-accepted type="number" min="0" step="0.01" value="0" /></td>
+    <td><input class="input" data-rejected type="number" min="0" step="0.01" value="0" /></td>
+    <td><select class="select" data-bin><option value="">\u2014 Any bin \u2014</option></select></td>
+    <td class="num"><input class="input" data-direct-price type="number" min="0" step="0.01" value="0" /></td>
+    <td class="num"><input class="input" data-direct-disc type="number" min="0" step="0.01" value="0" /></td>
+    <td class="num"><input class="input" data-direct-tax type="number" min="0" step="0.01" value="0" /></td>
+    <td class="num small"></td><td class="num small"></td><td class="num small"></td><td class="num small"></td>
+  </tr>`;
+}
+
+function bindDirectGrnRow(form, row) {
+  const syncRow = () => {
+    const received = Number(row.querySelector('[data-received]').value) || 0;
+    const rejected = Number(row.querySelector('[data-rejected]').value) || 0;
+    row.querySelector('[data-accepted]').value = Math.max(received - rejected, 0);
+    row.dataset.unitPrice = row.querySelector('[data-direct-price]')?.value || 0;
+    row.dataset.discpct = row.querySelector('[data-direct-disc]')?.value || 0;
+    row.dataset.taxrate = row.querySelector('[data-direct-tax]')?.value || 0;
+    recalcGrnTotals(form, {});
+  };
+  row.querySelectorAll('input, select').forEach((el) => {
+    el.addEventListener('input', syncRow);
+    el.addEventListener('change', syncRow);
+  });
+  const priceInput = row.querySelector('[data-direct-price]');
+  priceInput?.addEventListener('input', () => { priceInput.dataset.touched = '1'; });
+  row.querySelector('[data-direct-item]')?.addEventListener('change', () => {
+    const opt = row.querySelector('[data-direct-item]').selectedOptions[0];
+    if (opt && opt.value && priceInput && priceInput.dataset.touched !== '1') priceInput.value = opt.dataset.price || 0;
+    syncRow();
+  });
+  /* Bin list depends on the chosen store. */
+  if (row.querySelector('[data-bin]')) fillBinOptions(form, window.__grnBins || [], form.querySelector('[data-store]')?.value || '');
+}
+
+function renderDirectGrnLines(form, items) {
+  const linesBody = form.querySelector('#grn-lines');
+  linesBody.innerHTML = grnDirectLineRow(items);
+  bindDirectGrnRow(form, linesBody.querySelector('[data-grn-line]'));
+  recalcGrnTotals(form, {});
+}
+
 export async function renderGrnForm(ctx, options = {}) {
   const editId = options.id ? Number(options.id) : null;
   const meta = await api.get('/api/procurement/grns/meta');
@@ -2138,13 +2185,12 @@ export async function renderGrnForm(ctx, options = {}) {
   }
 
   const purchaseOrders = meta.purchaseOrders || [];
-  if (!editId && !purchaseOrders.length) {
-    ctx.view.innerHTML = `<div class="card">${emptyState('No open purchase orders', 'Issue a purchase order before recording a goods receipt.', '<a class="btn btn-sm btn-primary" href="#/purchase-orders">Purchase Orders</a>', 'briefcase')}</div>`;
-    return;
-  }
+  /* Purchase order is optional — a direct (no-PO) receipt can be entered. */
 
   const presetPo = ctx.route.query?.poId ? Number(ctx.route.query.poId) : null;
-  const selectedPo = editId ? po.id : (presetPo || (purchaseOrders.length === 1 ? purchaseOrders[0].id : ''));
+  const selectedPo = editId ? (po?.id || '') : (presetPo || (purchaseOrders.length === 1 ? purchaseOrders[0].id : ''));
+  const grnItemList = meta.items || [];
+  const grnUnitList = meta.units || [];
   const stores = (meta.stores || []).filter((s) => !po || Number(s.unitId) === Number(po.unitId));
 
   ctx.view.innerHTML = `
@@ -2165,12 +2211,19 @@ export async function renderGrnForm(ctx, options = {}) {
             <div class="form-section">
               <div class="form-grid">
                 ${editId
-                  ? `<div class="field span-2"><label>Purchase order</label><div class="help-block"><b>${esc(po.poNo)}</b> \u00b7 ${esc(po.vendorName)}</div></div>`
-                  : `<div class="field span-2"><label>Purchase order<span class="req">*</span></label>
+                  ? (po
+                    ? `<div class="field span-2"><label>Purchase order</label><div class="help-block"><b>${esc(po.poNo)}</b> \u00b7 ${esc(po.vendorName)}</div></div>`
+                    : `<div class="field span-2"><label>Purchase order</label><div class="help-block">Direct receipt \u2014 no purchase order</div></div>`)
+                  : `<div class="field span-2"><label>Purchase order</label>
                       <select class="select" name="poId" data-po>
-                        <option value="">\u2014 Select purchase order \u2014</option>
+                        <option value="" ${selectedPo ? '' : 'selected'}>\u2014 No purchase order (direct receipt) \u2014</option>
                         ${purchaseOrders.map((p) => `<option value="${p.id}" ${String(p.id) === String(selectedPo) ? 'selected' : ''}>${esc(p.poNo)} \u00b7 ${esc(p.vendorName)} \u00b7 ${PO_STATUS[p.status] || p.status}</option>`).join('')}
-                      </select></div>`}
+                      </select>
+                      <div class="hint">Leave blank to enter a goods receipt without a purchase order.</div></div>`}
+                ${editId ? '' : `<div class="field" data-direct-unit-wrap ${selectedPo ? 'hidden' : ''}><label>Unit</label>
+                    <select class="select" name="unitId" data-direct-unit>
+                      ${grnUnitList.map((u) => `<option value="${u.id}">${esc(u.name)} (${esc(u.code)})</option>`).join('')}
+                    </select></div>`}
                 <div class="field"><label>Received date</label><input class="input" type="date" name="receivedDate" value="${esc(grn?.receivedDate || meta.today || todayInput())}" /></div>
                 <div class="field"><label>Store</label>
                   <select class="select" name="storeId" data-store>
@@ -2219,7 +2272,7 @@ export async function renderGrnForm(ctx, options = {}) {
               : ''}</tbody>
           </table>
         </div>
-        ${editId ? '<div class="small muted" style="padding:10px 14px">Line quantities are fixed once a receipt is created. Cancel the draft and raise a new receipt to change them.</div>' : ''}
+        ${editId ? '<div class="small muted" style="padding:10px 14px">Line quantities are fixed once a receipt is created. Cancel the draft and raise a new receipt to change them.</div>' : `<div id="grn-add-line-wrap" style="padding:10px 14px;justify-content:flex-start" class="row"><button class="btn btn-sm" type="button" id="grn-add-line" hidden>+ Add line</button></div>`}
         <div class="row" style="justify-content:flex-end;padding:0 14px 12px">
           <div style="text-align:right" class="small">
             <div class="row"><span class="muted">Total before round off</span><span data-grn-base>${money(0)}</span></div>
@@ -2246,10 +2299,32 @@ export async function renderGrnForm(ctx, options = {}) {
 
   if (!editId) {
     const poSelect = form.querySelector('[data-po]');
+    const addLineBtn = document.getElementById('grn-add-line');
+    const directUnitWrap = form.querySelector('[data-direct-unit-wrap]');
+    window.__grnBins = meta.bins || [];
+
+    const filterStoresForGrn = (unitId) => {
+      const filtered = (meta.stores || []).filter((s) => !unitId || Number(s.unitId) === Number(unitId));
+      storeSelect.innerHTML = `<option value="">\u2014 Select store \u2014</option>${filtered.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.code)})</option>`).join('')}`;
+      currentBins();
+    };
+
     async function loadPo() {
       const poId = poSelect.value;
       linesBody.innerHTML = '';
-      if (!poId) return;
+      directUnitWrap?.toggleAttribute('hidden', !!poId);
+      if (!poId) {
+        /* Direct receipt: no purchase order. */
+        po = null;
+        poContext = null;
+        renderDirectGrnLines(form, grnItemList);
+        const unitId = form.querySelector('[data-direct-unit]')?.value || grnUnitList[0]?.id || '';
+        filterStoresForGrn(unitId);
+        if (addLineBtn) addLineBtn.hidden = false;
+        recalcGrnTotals(form, {});
+        return;
+      }
+      if (addLineBtn) addLineBtn.hidden = true;
       try {
         const detail = await api.get(`/api/procurement/purchase-orders/${poId}`);
         po = detail.purchaseOrder;
@@ -2272,8 +2347,22 @@ export async function renderGrnForm(ctx, options = {}) {
         toast(e.message, 'error');
       }
     }
+
+    addLineBtn?.addEventListener('click', () => {
+      const rowHtml = grnDirectLineRow(grnItemList);
+      const holder = document.createElement('tbody');
+      holder.innerHTML = rowHtml;
+      const row = holder.querySelector('tr');
+      linesBody.appendChild(row);
+      bindDirectGrnRow(form, row);
+      currentBins();
+      recalcGrnTotals(form, {});
+    });
+    form.querySelector('[data-direct-unit]')?.addEventListener('change', (e) => {
+      filterStoresForGrn(e.target.value);
+    });
     poSelect?.addEventListener('change', loadPo);
-    if (selectedPo) await loadPo();
+    if (selectedPo) await loadPo(); else await loadPo();
   }
 
   ctx.view.querySelector('[data-save]').addEventListener('click', async () => {
@@ -2305,11 +2394,13 @@ export async function renderGrnForm(ctx, options = {}) {
         navigate(`/grns/${editId}`);
         return;
       }
-      if (!form.poId.value) return showError('Select a purchase order.');
+      const noPo = !form.poId.value;
       const lines = [];
       form.querySelectorAll('[data-grn-line]').forEach((row) => {
         const received = Number(row.querySelector('[data-received]').value) || 0;
         if (received <= 0) return;
+        const directItem = row.querySelector('[data-direct-item]');
+        if (noPo && !(directItem && directItem.value)) return;
         const assetRow = form.querySelector(`[data-asset-detail][data-po-item="${row.dataset.poItem}"]`);
         const assetDetails = assetRow
           ? {
@@ -2322,31 +2413,38 @@ export async function renderGrnForm(ctx, options = {}) {
             }
           : null;
         lines.push({
-          poItemId: row.dataset.poItem,
+          poItemId: row.dataset.poItem || null,
+          itemId: directItem ? (directItem.value || null) : null,
           receivedQuantity: received,
           acceptedQuantity: row.querySelector('[data-accepted]').value,
           rejectedQuantity: row.querySelector('[data-rejected]').value,
           binId: row.querySelector('[data-bin]').value || null,
           assetDetails,
-          /* PO-derived pricing context. The server recalculates and persists it. */
-          unitPrice: Number(row.dataset.unitPrice) || 0,
-          discountPercent: Number(row.dataset.discpct) || 0,
-          discountAmount: Number(row.dataset.disamt) || 0,
-          taxRate: Number(row.dataset.taxrate) || 0,
-          taxInclusive: row.dataset.taxinc === '1',
+          /* PO-derived pricing context (or direct-entry values); server recalculates and persists it. */
+          unitPrice: directItem ? (Number(row.querySelector('[data-direct-price]')?.value) || 0) : (Number(row.dataset.unitPrice) || 0),
+          discountPercent: directItem ? (Number(row.querySelector('[data-direct-disc]')?.value) || 0) : (Number(row.dataset.discpct) || 0),
+          discountAmount: directItem ? 0 : (Number(row.dataset.disamt) || 0),
+          taxRate: directItem ? (Number(row.querySelector('[data-direct-tax]')?.value) || 0) : (Number(row.dataset.taxrate) || 0),
+          taxInclusive: directItem ? false : (row.dataset.taxinc === '1'),
         });
       });
-      if (!lines.length) return showError('Enter a received quantity on at least one line.');
+      if (!lines.length) return showError(noPo ? 'Add at least one line with an item and received quantity.' : 'Enter a received quantity on at least one line.');
       const grnTotals = recalcGrnTotals(form, poContext || {});
-      const res = await api.post('/api/procurement/grns', {
+      const payload = {
         ...body,
-        poId: form.poId.value,
         discountPercent: poContext?.discountPercent || 0,
         flatDiscountAmount: poContext?.flatDiscountAmount || 0,
         discountAmount: poContext?.flatDiscountAmount || 0,
         roundOff: grnTotals.roundOff,
         items: lines,
-      });
+      };
+      if (noPo) {
+        payload.poId = null;
+        payload.unitId = form.querySelector('[data-direct-unit]')?.value || null;
+      } else {
+        payload.poId = form.poId.value;
+      }
+      const res = await api.post('/api/procurement/grns', payload);
       toast(`Goods receipt ${res.grnNo} created.`);
       navigate(`/grns/${res.id}`);
     } catch (e) {
@@ -2386,10 +2484,10 @@ export async function renderGrnDetail(ctx, options = {}) {
   ctx.view.innerHTML = `
     <div class="page-head">
       <div><h1>${esc(grn.grnNo)}</h1>
-        <div class="sub">${esc(grn.poNo)} \u00b7 ${esc(grn.vendorName)} \u00b7 ${esc(grn.unitName)}</div></div>
+        <div class="sub">${(esc(grn.poNo) || 'Direct receipt')} \u00b7 ${esc(grn.vendorName)} \u00b7 ${esc(grn.unitName)}</div></div>
       <div class="page-actions">
         <a class="btn" href="#/grns">${icon('arrowLeft')} Back</a>
-        <a class="btn" href="#/purchase-orders/${grn.poId}">${icon('briefcase')} View PO</a>
+        ${grn.poId ? `<a class="btn" href="#/purchase-orders/${grn.poId}">${icon('briefcase')} View PO</a>` : ''}
         ${actions.canEdit ? `<a class="btn" href="#/grns/${grn.id}/edit">${icon('edit')} Edit</a>` : ''}
         ${actions.canPost ? `<button class="btn btn-primary" type="button" data-post>${icon('checkCircle')} Post Receipt</button>` : ''}
         ${actions.canCancel ? `<button class="btn btn-danger" type="button" data-cancel>${icon('xCircle')} Cancel</button>` : ''}
@@ -2427,7 +2525,7 @@ export async function renderGrnDetail(ctx, options = {}) {
           <div class="card-head"><div><h3>Receipt Details</h3></div></div>
           <div class="form-section">
             <div class="stack small">
-              <div class="row"><span class="muted" style="width:130px">Purchase order</span><span><a href="#/purchase-orders/${po.id}">${esc(po.poNo)}</a> \u00b7 ${statusOf(po.status, PO_STATUS)}</span></div>
+              <div class="row"><span class="muted" style="width:130px">Purchase order</span><span>${po ? `<a href="#/purchase-orders/${po.id}">${esc(po.poNo)}</a> \u00b7 ${statusOf(po.status, PO_STATUS)}` : 'Direct receipt \u2014 no purchase order'}</span></div>
               <div class="row"><span class="muted" style="width:130px">Store</span><span>${esc(grn.storeName || '\u2014')}</span></div>
               <div class="row"><span class="muted" style="width:130px">Received by</span><span>${esc(grn.receivedByName)}</span></div>
               <div class="row"><span class="muted" style="width:130px">Challan</span><span>${esc(grn.challanNo || '\u2014')}${grn.challanDate ? ` \u00b7 ${fmtDate(grn.challanDate)}` : ''}</span></div>

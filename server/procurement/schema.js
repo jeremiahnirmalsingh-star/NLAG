@@ -725,7 +725,7 @@ function ensureProcurementSchema(db) {
     CREATE TABLE IF NOT EXISTS grns (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       grn_no TEXT NOT NULL UNIQUE,
-      po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+      po_id INTEGER REFERENCES purchase_orders(id),
       unit_id INTEGER NOT NULL REFERENCES units(id),
       store_id INTEGER REFERENCES stores(id),
       received_date TEXT NOT NULL,
@@ -751,7 +751,7 @@ function ensureProcurementSchema(db) {
     CREATE TABLE IF NOT EXISTS grn_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       grn_id INTEGER NOT NULL REFERENCES grns(id) ON DELETE CASCADE,
-      po_item_id INTEGER NOT NULL REFERENCES po_items(id),
+      po_item_id INTEGER REFERENCES po_items(id),
       item_id INTEGER REFERENCES items(id),
       bin_id INTEGER REFERENCES bins(id),
       ordered_quantity REAL NOT NULL DEFAULT 0,
@@ -1855,6 +1855,47 @@ function ensureProcurementSchema(db) {
   db.prepare(
     "INSERT INTO settings(key, value) VALUES ('procurement.phase5e.v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
   ).run();
+
+  makeGrnPurchaseOrderOptional(db);
+}
+
+/* Goods receipts may be entered without a purchase order. Older databases were
+   created with grns.po_id / grn_items.po_item_id NOT NULL; rebuild those tables
+   once, preserving every column, row and index, so a receipt can stand alone. */
+function makeGrnPurchaseOrderOptional(db) {
+  const grnPo = db.prepare('PRAGMA table_info(grns)').all().find((c) => c.name === 'po_id');
+  const grnItemPo = db.prepare('PRAGMA table_info(grn_items)').all().find((c) => c.name === 'po_item_id');
+  const grnOk = !grnPo || grnPo.notnull === 0;
+  const grnItemOk = !grnItemPo || grnItemPo.notnull === 0;
+  if (grnOk && grnItemOk) return;
+
+  const rebuild = (table, dropNotNullOn, renameName) => {
+    const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table).sql;
+    let createSql = sql.replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?("?\w+"?)/i, `CREATE TABLE ${renameName}`);
+    /* Make the chosen column nullable. */
+    const colRe = new RegExp(`(\\b${dropNotNullOn}\\b[^,]*?)NOT NULL`, 'i');
+    createSql = createSql.replace(colRe, '$1');
+    db.exec(`CREATE TABLE ${renameName}${createSql.slice(createSql.indexOf('('))}`);
+    db.exec(`INSERT INTO ${renameName} SELECT * FROM ${table}`);
+    db.exec(`DROP TABLE ${table}`);
+    db.exec(`ALTER TABLE ${renameName} RENAME TO ${table}`);
+  };
+
+  db.exec('PRAGMA foreign_keys=OFF;');
+  try {
+    db.exec('BEGIN;');
+    if (!grnOk) rebuild('grns', 'po_id', 'grns_new');
+    if (!grnItemOk) rebuild('grn_items', 'po_item_id', 'grn_items_new');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_grns_po ON grns(po_id);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_grn_items_grn ON grn_items(grn_id);');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_grn_items_po_item ON grn_items(po_item_id);');
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON;');
+  }
 }
 
 module.exports = { ensureProcurementSchema };

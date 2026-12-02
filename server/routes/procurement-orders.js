@@ -561,8 +561,8 @@ function getGrn(ctx, id) {
                 ru.name AS received_by_name, cu.name AS created_by_name,
                 (SELECT COUNT(*) FROM grn_items gi WHERE gi.grn_id = g.id) AS item_count
            FROM grns g
-           JOIN purchase_orders p ON p.id = g.po_id
-           JOIN vendors v ON v.id = p.vendor_id
+           LEFT JOIN purchase_orders p ON p.id = g.po_id
+           LEFT JOIN vendors v ON v.id = p.vendor_id
            JOIN units u ON u.id = g.unit_id
            LEFT JOIN stores s ON s.id = g.store_id
            JOIN users ru ON ru.id = g.received_by
@@ -749,6 +749,161 @@ function grnLineAmounts(poLine, quantity) {
     taxRate: poLine.taxRate,
     taxInclusive: poLine.taxInclusive,
   });
+}
+
+/* Record a goods receipt that is not tied to any purchase order. The caller
+   needs grn.manage; quantities, pricing, tax and stock are captured here and
+   inventory/asset posting happens when the draft is posted. */
+function createDirectGrn(ctx, body) {
+  const unitIds = unitScope(ctx).map(Number);
+  let unitId = optionalId(body, 'unitId');
+  if (!unitId) unitId = unitIds[0] || null;
+  if (!unitId || !unitIds.includes(Number(unitId))) {
+    throw new HttpError(400, 'Select a unit for this receipt.');
+  }
+  const storeId = optionalId(body, 'storeId');
+  if (storeId) {
+    const store = ctx.db.prepare('SELECT * FROM stores WHERE id = ? AND deleted_at IS NULL').get(storeId);
+    if (!store || Number(store.unit_id) !== Number(unitId)) {
+      throw new HttpError(400, 'Store does not belong to the receipt unit.');
+    }
+  }
+  const receivedDate = optionalDate(body, 'receivedDate') || today();
+  const headerDiscount = tax.parseHeaderDiscount({
+    discountPercent: body.discountPercent ?? 0,
+    flatDiscountAmount: body.flatDiscountAmount ?? body.discountAmount ?? 0,
+    discountAmount: body.discountAmount ?? 0,
+  }, 'Goods receipt');
+  const list = Array.isArray(body.items) ? body.items : [];
+  if (!list.length) throw new HttpError(400, 'Add at least one received line.');
+
+  const lines = list.map((line, index) => {
+    const itemId = optionalId(line, 'itemId');
+    if (!itemId) throw new HttpError(400, `Line ${index + 1}: select an item.`);
+    const item = ctx.db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
+    if (!item) throw new HttpError(400, `Line ${index + 1}: item was not found.`);
+    const received = Number(line.receivedQuantity ?? line.quantity);
+    if (!Number.isFinite(received) || received <= 0) {
+      throw new HttpError(400, `Line ${index + 1}: received quantity must be greater than zero.`);
+    }
+    const accepted = line.acceptedQuantity === undefined || line.acceptedQuantity === ''
+      ? received : Number(line.acceptedQuantity);
+    const rejected = line.rejectedQuantity === undefined || line.rejectedQuantity === ''
+      ? 0 : Number(line.rejectedQuantity);
+    if (!Number.isFinite(accepted) || accepted < 0 || !Number.isFinite(rejected) || rejected < 0) {
+      throw new HttpError(400, `Line ${index + 1}: accepted and rejected quantities cannot be negative.`);
+    }
+    if (Math.abs(accepted + rejected - received) > 0.004) {
+      throw new HttpError(400, `Line ${index + 1}: accepted plus rejected must equal the received quantity.`);
+    }
+    const trackInventory = !!item.track_inventory;
+    const itemType = item.item_type || '';
+    if (accepted > 0 && trackInventory && !storeId) {
+      throw new HttpError(400, `Line ${index + 1}: select the receiving store for inventory items.`);
+    }
+    const binId = optionalId(line, 'binId');
+    if (binId) {
+      const bin = ctx.db.prepare('SELECT * FROM bins WHERE id = ? AND deleted_at IS NULL').get(binId);
+      if (!bin || !storeId || Number(bin.store_id) !== Number(storeId)) {
+        throw new HttpError(400, `Line ${index + 1}: bin does not belong to the selected store.`);
+      }
+    }
+    const ad = line.assetDetails && typeof line.assetDetails === 'object'
+      ? line.assetDetails
+      : { serialNumbers: line.serialNumbers };
+    if (itemType === 'asset' && accepted > 0) {
+      const settings = assetSettings.resolveAssetSettings(ctx.db, itemId)?.effective || {};
+      if (settings.serialRequired) {
+        const serials = String(ad.serialNumbers || '').split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+        const needed = Math.round(accepted);
+        if (new Set(serials).size !== serials.length) throw new HttpError(400, `Line ${index + 1}: serial numbers must be unique.`);
+        if (serials.length < needed) throw new HttpError(400, `Line ${index + 1}: enter one serial number per accepted unit (${serials.length} of ${needed} entered).`);
+      }
+    }
+    const unitPrice = Number(line.unitPrice ?? item.standard_cost ?? 0) || 0;
+    const discountPercent = Number(line.discountPercent ?? 0) || 0;
+    const discountAmount = Number(line.discountAmount ?? 0) || 0;
+    const taxRate = Number(line.taxRate ?? 0) || 0;
+    const taxInclusive = line.taxInclusive === true || line.taxInclusive === 1 || line.taxInclusive === '1';
+    const amountBasis = tax.calculateLine({ quantity: round2(accepted), unitPrice, discountPercent, discountAmount, taxRate, taxInclusive });
+    return {
+      poItemId: null,
+      itemId,
+      itemType,
+      trackInventory,
+      binId,
+      orderedQuantity: 0,
+      receivedQuantity: round2(received),
+      acceptedQuantity: round2(accepted),
+      rejectedQuantity: round2(rejected),
+      unitPrice,
+      discountPercent,
+      discountAmount,
+      taxRate,
+      taxInclusive,
+      amountBasis,
+      remarks: optionalText(line, 'remarks', 300),
+      assetDetails: ad,
+    };
+  });
+
+  const grnNo = nextGrnNo();
+  const grnDocument = tax.calculateDocument(lines.map((line) => line.amountBasis), { ...headerDiscount, roundOff: body.roundOff });
+  const grnAmounts = documentAmounts(grnDocument, body.roundOff);
+  const now = nowIso();
+  let id;
+  transaction(ctx.db, () => {
+    const res = ctx.db.prepare(
+      `INSERT INTO grns(grn_no, po_id, unit_id, store_id, received_date, received_by, status,
+         challan_no, challan_date, vehicle_no, remarks, discount_percent, flat_discount_amount, discount_amount,
+         round_off, excess_authorized, created_by, created_at, updated_at)
+       VALUES (?,NULL,?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      grnNo, Number(unitId), storeId, receivedDate, ctx.user.id,
+      optionalText(body, 'challanNo', 100), optionalDate(body, 'challanDate'),
+      optionalText(body, 'vehicleNo', 100), optionalText(body, 'remarks', 1000),
+      headerDiscount.discountPercent, headerDiscount.flatDiscountAmount, headerDiscount.discountAmount,
+      grnAmounts.roundOff, 1, ctx.user.id, now, now
+    );
+    id = Number(res.lastInsertRowid);
+    const insert = ctx.db.prepare(
+      `INSERT INTO grn_items(grn_id, po_item_id, item_id, bin_id, ordered_quantity,
+         received_quantity, accepted_quantity, rejected_quantity, unit_price,
+         discount_percent, discount_amount, tax_rate, tax_inclusive,
+         taxable_amount, tax_amount, total_amount, remarks, created_at)
+       VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    );
+    const insertAssetDetails = ctx.db.prepare(
+      `INSERT INTO grn_item_asset_details(grn_item_id, model_no, manufacturer, serial_numbers,
+         warranty_start, warranty_end, condition, remarks, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    );
+    for (const line of lines) {
+      const grnItemId = Number(insert.run(
+        id, line.itemId, line.binId, line.orderedQuantity,
+        line.receivedQuantity, line.acceptedQuantity, line.rejectedQuantity,
+        line.unitPrice, line.amountBasis.discountPercent, line.amountBasis.discountAmount,
+        line.amountBasis.taxRate, line.amountBasis.taxInclusive ? 1 : 0,
+        line.amountBasis.taxableAmount, line.amountBasis.taxAmount, line.amountBasis.totalAmount,
+        line.remarks, now
+      ).lastInsertRowid);
+      const ad = line.assetDetails || {};
+      const hasAssetDetail = line.itemType === 'asset' && (
+        optionalText(ad, 'modelNo', 200) || optionalText(ad, 'manufacturer', 200) ||
+        optionalText(ad, 'serialNumbers', 4000) || optionalDate(ad, 'warrantyStart') ||
+        optionalDate(ad, 'warrantyEnd') || optionalText(ad, 'condition', 100) || optionalText(ad, 'remarks', 500)
+      );
+      if (hasAssetDetail) {
+        insertAssetDetails.run(
+          grnItemId, optionalText(ad, 'modelNo', 200) || null, optionalText(ad, 'manufacturer', 200) || null,
+          optionalText(ad, 'serialNumbers', 4000) || null, optionalDate(ad, 'warrantyStart'), optionalDate(ad, 'warrantyEnd'),
+          optionalText(ad, 'condition', 100) || null, optionalText(ad, 'remarks', 500) || null, now, now
+        );
+      }
+    }
+  });
+  audit(ctx, 'CREATE', 'grn', id, null, { grnNo, poId: null, itemCount: lines.length, roundOff: grnAmounts.roundOff, direct: true });
+  return { id, grnNo, status: 'draft', roundOff: grnAmounts.roundOff };
 }
 
 function replacePoItems(db, poId, lines, now) {
@@ -1802,6 +1957,28 @@ module.exports = function registerProcurementOrderRoutes(router) {
       bins,
       statuses: ['draft', 'posted', 'cancelled'].map((value) => ({ value, label: value })),
       today: today(),
+      /* Direct (no-PO) receipts: pick a unit + item, no purchase order needed. */
+      units: ctx.db
+        .prepare(`SELECT id, code, name FROM units WHERE active = 1 AND id IN (${ph}) ORDER BY name`)
+        .all(...ids)
+        .map((row) => ({ id: row.id, code: row.code, name: row.name })),
+      items: ctx.db
+        .prepare(
+          `SELECT i.id, i.item_code, i.name, i.item_type, i.track_inventory, i.standard_cost,
+                  u.code AS uom_code
+             FROM items i LEFT JOIN uoms u ON u.id = i.uom_id
+            WHERE i.active = 1 ORDER BY i.name`
+        )
+        .all()
+        .map((row) => ({
+          id: row.id,
+          itemCode: row.item_code || '',
+          name: row.name,
+          itemType: row.item_type,
+          trackInventory: !!row.track_inventory,
+          standardCost: Number(row.standard_cost) || 0,
+          uomCode: row.uom_code || '',
+        })),
     };
   });
 
@@ -1827,7 +2004,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
     const { page, pageSize, offset } = pageParams(q);
     const total = ctx.db
       .prepare(
-        `SELECT COUNT(*) AS c FROM grns g JOIN purchase_orders p ON p.id = g.po_id
+        `SELECT COUNT(*) AS c FROM grns g LEFT JOIN purchase_orders p ON p.id = g.po_id
           WHERE ${where.join(' AND ')}`
       )
       .get(...params).c;
@@ -1838,8 +2015,8 @@ module.exports = function registerProcurementOrderRoutes(router) {
                 ru.name AS received_by_name, cu.name AS created_by_name,
                 (SELECT COUNT(*) FROM grn_items gi WHERE gi.grn_id = g.id) AS item_count
            FROM grns g
-           JOIN purchase_orders p ON p.id = g.po_id
-           JOIN vendors v ON v.id = p.vendor_id
+           LEFT JOIN purchase_orders p ON p.id = g.po_id
+           LEFT JOIN vendors v ON v.id = p.vendor_id
            JOIN units u ON u.id = g.unit_id
            LEFT JOIN stores s ON s.id = g.store_id
            JOIN users ru ON ru.id = g.received_by
@@ -1856,7 +2033,9 @@ module.exports = function registerProcurementOrderRoutes(router) {
     auth.guard(ctx.user, 'grn.manage');
     const body = ctx.body || {};
     const poId = optionalId(body, 'poId');
-    if (!poId) throw new HttpError(400, 'Select a purchase order.');
+    /* Purchase order is optional: a store incharge or management can record a
+       direct goods receipt that is not tied to any purchase order. */
+    if (!poId) return createDirectGrn(ctx, body);
     const po = getPo(ctx, poId);
     if (!OPEN_PO_STATUSES.includes(po.status)) {
       throw new HttpError(400, 'Receipts can only be recorded against an issued purchase order.');
@@ -2053,11 +2232,11 @@ module.exports = function registerProcurementOrderRoutes(router) {
     auth.guard(ctx.user, 'grn.view');
     const grn = getGrn(ctx, ctx.params.id);
     const items = grnItems(ctx.db, grn.id);
-    const po = getPo(ctx, grn.po_id);
+    const po = grn.po_id ? getPo(ctx, grn.po_id) : null;
     return {
       grn: grnOut(grn),
       items,
-      purchaseOrder: poOut(po),
+      purchaseOrder: po ? poOut(po) : null,
       actions: {
         canEdit: grn.status === 'draft' && auth.can(ctx.user, 'grn.manage'),
         canPost: grn.status === 'draft' && auth.can(ctx.user, 'grn.manage'),
@@ -2141,8 +2320,8 @@ module.exports = function registerProcurementOrderRoutes(router) {
     auth.guard(ctx.user, 'grn.manage');
     const grn = getGrn(ctx, ctx.params.id);
     if (grn.status !== 'draft') throw new HttpError(400, 'Only draft goods receipts can be posted.');
-    const po = getPo(ctx, grn.po_id);
-    if (!OPEN_PO_STATUSES.includes(po.status)) {
+    const po = grn.po_id ? getPo(ctx, grn.po_id) : null;
+    if (po && !OPEN_PO_STATUSES.includes(po.status)) {
       throw new HttpError(400, 'This purchase order is not open for receipts.');
     }
     const items = grnItems(ctx.db, grn.id);
@@ -2192,42 +2371,48 @@ module.exports = function registerProcurementOrderRoutes(router) {
               ctx.user.id, now
             );
         }
-        ctx.db
-          .prepare(
-            `UPDATE po_items SET received_quantity = received_quantity + ?,
-               rejected_quantity = rejected_quantity + ?, updated_at = ?
-             WHERE id = ? AND po_id = ?`
-          )
-          .run(line.receivedQuantity, line.rejectedQuantity, now, line.poItemId, po.id);
+        if (po && line.poItemId) {
+          ctx.db
+            .prepare(
+              `UPDATE po_items SET received_quantity = received_quantity + ?,
+                 rejected_quantity = rejected_quantity + ?, updated_at = ?
+               WHERE id = ? AND po_id = ?`
+            )
+            .run(line.receivedQuantity, line.rejectedQuantity, now, line.poItemId, po.id);
+        }
       }
 
-      const remaining = ctx.db
-        .prepare(
-          `SELECT
-             SUM(CASE WHEN received_quantity < quantity - 0.004 THEN 1 ELSE 0 END) AS open_lines,
-             SUM(CASE WHEN received_quantity > 0 THEN 1 ELSE 0 END) AS received_lines
-           FROM po_items WHERE po_id = ?`
-        )
-        .get(po.id);
-      const nextStatus = Number(remaining.open_lines) > 0 && Number(remaining.received_lines) > 0
-        ? 'partially_received'
-        : 'received';
-      ctx.db
-        .prepare("UPDATE purchase_orders SET status=?, updated_at=? WHERE id=?")
-        .run(nextStatus, now, po.id);
+      if (po) {
+        const remaining = ctx.db
+          .prepare(
+            `SELECT
+               SUM(CASE WHEN received_quantity < quantity - 0.004 THEN 1 ELSE 0 END) AS open_lines,
+               SUM(CASE WHEN received_quantity > 0 THEN 1 ELSE 0 END) AS received_lines
+             FROM po_items WHERE po_id = ?`
+          )
+          .get(po.id);
+        const nextStatus = Number(remaining.open_lines) > 0 && Number(remaining.received_lines) > 0
+          ? 'partially_received'
+          : 'received';
+        ctx.db
+          .prepare("UPDATE purchase_orders SET status=?, updated_at=? WHERE id=?")
+          .run(nextStatus, now, po.id);
+      }
       ctx.db
         .prepare("UPDATE grns SET status='posted', posted_at=?, updated_at=? WHERE id=?")
         .run(now, now, grn.id);
       assetIds = createAssetsForGrn(ctx.db, grn.id, ctx.user.id);
     });
-    notify(
-      [po.created_by, po.issued_by].filter(Boolean),
-      'Goods receipt posted',
-      `${grn.grn_no} posted against ${po.po_no}.`,
-      `/purchase-orders/${po.id}`
-    );
+    if (po) {
+      notify(
+        [po.created_by, po.issued_by].filter(Boolean),
+        'Goods receipt posted',
+        `${grn.grn_no} posted against ${po.po_no}.`,
+        `/purchase-orders/${po.id}`
+      );
+    }
     audit(ctx, 'POST', 'grn', grn.id, { status: 'draft' }, {
-      status: 'posted', poId: po.id, itemCount: items.length, assetsCreated: assetIds.length,
+      status: 'posted', poId: po ? po.id : null, itemCount: items.length, assetsCreated: assetIds.length,
     });
     return { ok: true, status: 'posted', assetsCreated: assetIds.length };
   });

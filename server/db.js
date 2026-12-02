@@ -841,7 +841,7 @@ const ROLE_DEFS = [
     name: 'Store Incharge',
     description: 'Manages stores, stock and issue of consumables',
     permissions: [
-      'dashboard.view', 'item.view', 'item.manage', 'org.view', 'employee.view',
+      'item.view', 'item.manage', 'org.view', 'employee.view',
       'store.view', 'store.manage', 'report.view',
       'requisition.view', 'requisition.verify', 'stock.view', 'stock.manage',
       'po.view', 'grn.view', 'grn.manage',
@@ -934,10 +934,14 @@ const grant = db.prepare(
 const allPermissions = PERMISSIONS.map((p) => p[0]);
 
 for (const def of ROLE_DEFS) {
-  insertRole.run(def.code, def.name, def.description);
+  const created = insertRole.run(def.code, def.name, def.description).changes === 1;
   const role = findRole.get(def.code);
-  const perms = def.permissions.includes('*') ? allPermissions : def.permissions;
-  for (const p of perms) grant.run(role.id, p);
+  /* Seed defaults only when a role is first created. Re-applying defaults on
+     every restart would silently undo an administrator's permission changes. */
+  if (created) {
+    const perms = def.permissions.includes('*') ? allPermissions : def.permissions;
+    for (const p of perms) grant.run(role.id, p);
+  }
 }
 
 /* Fleet Desk grants are additive and repeat-safe. Administrators act as the
@@ -967,9 +971,27 @@ const FLEET_GRANTS = {
   transport_head: FLEET_INCHARGE,
   maintenance_team: ['fleet.view', 'fleet.maintenance.manage'],
 };
-for (const [code, permissions] of Object.entries(FLEET_GRANTS)) {
-  const role = findRole.get(code);
-  if (role) for (const permission of permissions) grant.run(role.id, permission);
+/* Apply the Fleet Desk grants once. Re-applying on every restart would silently
+   re-grant a permission an administrator had removed. */
+const fleetGrantsApplied = db.prepare("SELECT value FROM settings WHERE key = 'migration.fleet_grants.v1'").get();
+if (!fleetGrantsApplied) {
+  for (const [code, permissions] of Object.entries(FLEET_GRANTS)) {
+    const role = findRole.get(code);
+    if (role) for (const permission of permissions) grant.run(role.id, permission);
+  }
+  db.prepare(
+    "INSERT INTO settings(key, value) VALUES ('migration.fleet_grants.v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+  ).run();
+}
+
+/* Stores incharge does not need the bills/finance dashboard. Revoke once. */
+const storeInchargeNoDash = db.prepare("SELECT value FROM settings WHERE key = 'migration.store_incharge_no_dashboard.v1'").get();
+if (!storeInchargeNoDash) {
+  const storeRole = findRole.get('store_incharge');
+  if (storeRole) db.prepare("DELETE FROM role_permissions WHERE role_id = ? AND permission_key = 'dashboard.view'").run(storeRole.id);
+  db.prepare(
+    "INSERT INTO settings(key, value) VALUES ('migration.store_incharge_no_dashboard.v1', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+  ).run();
 }
 
 /* Senior approval must stay separate from Transport allotment. Earlier seeding

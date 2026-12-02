@@ -46,7 +46,7 @@ function createAssetsForGrn(db, grnId, createdBy = null) {
               ad.remarks AS asset_remarks
          FROM grn_items gi
          JOIN items i ON i.id = gi.item_id
-         JOIN purchase_orders p ON p.id = ?
+         LEFT JOIN purchase_orders p ON p.id = ?
          LEFT JOIN grn_item_asset_details ad ON ad.grn_item_id = gi.id
         WHERE gi.grn_id = ? AND gi.accepted_quantity > 0.004 AND i.item_type = 'asset'
         ORDER BY gi.id`
