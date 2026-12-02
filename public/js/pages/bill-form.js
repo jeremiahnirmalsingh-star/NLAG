@@ -212,8 +212,6 @@ export async function renderForm(ctx, options = {}) {
               <div class="form-grid">
                 ${field({ label: 'Particulars', name: 'particulars', value: bill.particulars || '', placeholder: 'Short description of the expense', required: true, span: true })}
                 ${field({ label: 'Description', name: 'description', type: 'textarea', value: bill.description || '', placeholder: 'Detailed description, purpose and context', span: true })}
-                ${field({ label: 'Budget Head (optional)', name: 'budgetHead', value: bill.budgetHead || '' })}
-                ${field({ label: 'Cost Center (optional)', name: 'costCenter', value: bill.costCenter || '' })}
               </div>
             </div>
           </div>
@@ -920,8 +918,6 @@ export async function renderForm(ctx, options = {}) {
       netAmount: a.net,
       particulars: form.particulars.value.trim(),
       description: form.description.value.trim(),
-      budgetHead: form.budgetHead.value.trim(),
-      costCenter: form.costCenter.value.trim(),
       priority: form.priority.value,
       retentionPercentage: Number(form.retentionPercentage.value) || 0,
       retentionAmount: form.retentionAmount.value === '' ? null : Number(form.retentionAmount.value) || 0,
