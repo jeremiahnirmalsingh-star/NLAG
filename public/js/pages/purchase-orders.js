@@ -2120,15 +2120,15 @@ function fillBinOptions(container, bins, storeId) {
 
 function grnDirectLineRow(items) {
   return `<tr data-grn-line data-po-item="" data-direct="1" data-unit-price="0" data-discpct="0" data-disamt="0" data-taxrate="0" data-taxinc="0">
-    <td><select class="select" data-direct-item><option value="">\u2014 Select item \u2014</option>${items.map((i) => `<option value="${i.id}" data-price="${esc(i.standardCost || 0)}">${esc(i.name)}${i.itemCode ? ` (${esc(i.itemCode)})` : ''}</option>`).join('')}</select></td>
+    <td style="min-width:240px"><select class="select" data-direct-item><option value="">\u2014 Select item \u2014</option>${items.map((i) => `<option value="${i.id}" data-price="${esc(i.standardCost || 0)}">${esc(i.name)}${i.itemCode ? ` (${esc(i.itemCode)})` : ''}</option>`).join('')}</select></td>
     <td class="num">\u2014</td><td class="num">\u2014</td>
-    <td><input class="input" data-received type="number" min="0" step="0.01" value="0" /></td>
-    <td><input class="input" data-accepted type="number" min="0" step="0.01" value="0" /></td>
-    <td><input class="input" data-rejected type="number" min="0" step="0.01" value="0" /></td>
+    <td class="num"><input class="input" data-received type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
+    <td class="num"><input class="input" data-accepted type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
+    <td class="num"><input class="input" data-rejected type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
     <td><select class="select" data-bin><option value="">\u2014 Any bin \u2014</option></select></td>
-    <td class="num"><input class="input" data-direct-price type="number" min="0" step="0.01" value="0" /></td>
-    <td class="num"><input class="input" data-direct-disc type="number" min="0" step="0.01" value="0" /></td>
-    <td class="num"><input class="input" data-direct-tax type="number" min="0" step="0.01" value="0" /></td>
+    <td class="num"><input class="input" data-direct-price type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
+    <td class="num"><input class="input" data-direct-disc type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
+    <td class="num"><input class="input" data-direct-tax type="number" min="0" step="0.01" value="0" style="text-align:right" /></td>
     <td class="num small"></td><td class="num small"></td><td class="num small"></td><td class="num small"></td>
   </tr>`;
 }
