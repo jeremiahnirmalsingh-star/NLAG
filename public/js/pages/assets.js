@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { can } from '../state.js';
+import { can, defaultUnitId } from '../state.js';
 import { navigate, withQuery } from '../router.js';
 import {
   esc, icon, money, num, statusBadge, emptyState, toast, modal, confirmDialog, actionDialog,
@@ -331,7 +331,7 @@ function componentCardHtml(meta, rows, excludeItemId) {
 }
 
 function assetFormBody(meta, asset, components = []) {
-  const unitId = asset ? asset.unitId : (meta.units[0] ? meta.units[0].id : '');
+  const unitId = asset ? asset.unitId : defaultUnitId(meta.units);
   const stores = (meta.stores || []).filter((store) => !unitId || String(store.unitId) === String(unitId));
   const rooms = (meta.rooms || []).filter((room) => !unitId || String(room.unitId) === String(unitId));
   const bins = (meta.bins || []).filter((bin) => !asset || !asset.storeId || String(bin.storeId) === String(asset.storeId));

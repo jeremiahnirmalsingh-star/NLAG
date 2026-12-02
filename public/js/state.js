@@ -19,6 +19,19 @@ export const state = {
   unread: 0,
 };
 
+/* Default organization unit used across forms when nothing else selects one. */
+export const DEFAULT_UNIT_NAME = 'New Life Assembly of God Community';
+
+export function defaultUnitId(units) {
+  const list = Array.isArray(units) && units.length ? units : state.units;
+  const wanted = String(DEFAULT_UNIT_NAME || '').trim().toLowerCase();
+  const found = (list || []).find((u) => String(u.name || '').trim().toLowerCase() === wanted);
+  if (found) return String(found.id);
+  const fallback = (list || []).find((u) => Number(u.id) === 2);
+  if (fallback) return String(fallback.id);
+  return (list && list.length) ? String(list[0].id) : '';
+}
+
 const UNIT_KEY = 'abmdas.units';
 
 export function unitStorageKey() {

@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { can } from '../state.js';
+import { can, defaultUnitId } from '../state.js';
 import { navigate, withQuery } from '../router.js';
 import { focusSelectControl } from '../search-select.js';
 import {
@@ -280,7 +280,7 @@ export async function renderForm(ctx, options = {}) {
   }
 
   const units = meta.units || [];
-  const selectedUnit = requisition ? requisition.unitId : (units.length === 1 ? units[0].id : '');
+  const selectedUnit = requisition ? requisition.unitId : (units.length === 1 ? units[0].id : '') || defaultUnitId(units);
   const departments = meta.departments || [];
   const costCenters = (meta.costCenters || []).filter((c) => !selectedUnit || Number(c.unitId) === Number(selectedUnit));
   const itemList = meta.items || [];

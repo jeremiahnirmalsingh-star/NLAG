@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { can, state } from '../state.js';
+import { can, state, defaultUnitId } from '../state.js';
 import { navigate, withQuery } from '../router.js';
 import { openQuickAdd } from '../quick-add.js';
 import { focusSelectControl } from '../search-select.js';
@@ -118,7 +118,7 @@ function contactRow(contact = {}, index = 0) {
 function deliveryFieldsHtml({ po = {}, units = [], stores = [], generalTerms = '', companyAddress = '' } = {}) {
   const billingSource = po.billingAddressSource || 'unit';
   const shippingType = po.shippingLocationType || 'billing';
-  const billingUnitId = po.billingUnitId || po.unitId || (units.length === 1 ? units[0].id : '');
+  const billingUnitId = po.billingUnitId || po.unitId || defaultUnitId(units);
   const shippingUnitId = shippingType === 'unit' ? (po.shippingLocationId || billingUnitId) : billingUnitId;
   const shippingStoreId = shippingType === 'store' ? po.shippingLocationId : '';
   const unitOptions = units.map((u) => `<option value="${u.id}" ${String(u.id) === String(billingUnitId) ? 'selected' : ''}>${esc(u.name)}</option>`).join('');
@@ -636,7 +636,7 @@ export async function renderForm(ctx, options = {}) {
     const deliveryStores = addressMeta.stores;
     const defaultGeneralTerms = generalTermsFallback(meta);
     const defaultMode = available.length ? 'comparative' : 'direct';
-    const selectedUnit = units.length === 1 ? units[0].id : '';
+    const selectedUnit = units.length === 1 ? units[0].id : defaultUnitId(units);
     ctx.view.innerHTML = `
       <div class="page-head">
         <div><h1>New Purchase Order</h1><div class="sub">Create a purchase order directly, or from an approved comparative statement</div></div>
@@ -2191,6 +2191,7 @@ export async function renderGrnForm(ctx, options = {}) {
   const selectedPo = editId ? (po?.id || '') : (presetPo || (purchaseOrders.length === 1 ? purchaseOrders[0].id : ''));
   const grnItemList = meta.items || [];
   const grnUnitList = meta.units || [];
+  const defaultGrnUnitId = defaultUnitId(grnUnitList);
   const stores = (meta.stores || []).filter((s) => !po || Number(s.unitId) === Number(po.unitId));
 
   ctx.view.innerHTML = `
@@ -2222,7 +2223,7 @@ export async function renderGrnForm(ctx, options = {}) {
                       <div class="hint">Leave blank to enter a goods receipt without a purchase order.</div></div>`}
                 ${editId ? '' : `<div class="field" data-direct-unit-wrap ${selectedPo ? 'hidden' : ''}><label>Unit</label>
                     <select class="select" name="unitId" data-direct-unit>
-                      ${grnUnitList.map((u) => `<option value="${u.id}">${esc(u.name)} (${esc(u.code)})</option>`).join('')}
+                      ${grnUnitList.map((u) => `<option value="${u.id}" ${String(u.id) === String(defaultGrnUnitId) ? 'selected' : ''}>${esc(u.name)} (${esc(u.code)})</option>`).join('')}
                     </select></div>`}
                 <div class="field"><label>Received date</label><input class="input" type="date" name="receivedDate" value="${esc(grn?.receivedDate || meta.today || todayInput())}" /></div>
                 <div class="field"><label>Store</label>
@@ -2318,7 +2319,7 @@ export async function renderGrnForm(ctx, options = {}) {
         po = null;
         poContext = null;
         renderDirectGrnLines(form, grnItemList);
-        const unitId = form.querySelector('[data-direct-unit]')?.value || grnUnitList[0]?.id || '';
+        const unitId = form.querySelector('[data-direct-unit]')?.value || defaultGrnUnitId;
         filterStoresForGrn(unitId);
         if (addLineBtn) addLineBtn.hidden = false;
         recalcGrnTotals(form, {});

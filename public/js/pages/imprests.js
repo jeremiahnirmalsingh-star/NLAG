@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { state, can } from '../state.js';
+import { state, can, defaultUnitId } from '../state.js';
 import { navigate, reloadPage, withQuery } from '../router.js';
 import {
   esc, icon, money, num, fmtDate, statusBadge, emptyState, toast, modal,
@@ -174,7 +174,7 @@ async function openNew() {
           <label>Unit</label>
           <select class="select" name="unitId">
             <option value="">\u2014 Select \u2014</option>
-            ${(state.units || []).map((u) => `<option value="${u.id}" ${u.id === (state.currentUnitIds[0] || 1) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+            ${(state.units || []).map((u) => `<option value="${u.id}" ${String(u.id) === String(defaultUnitId()) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
           </select>
         </div>
         <div class="field">

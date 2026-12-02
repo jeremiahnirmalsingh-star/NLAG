@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { can, state } from '../state.js';
+import { can, state, defaultUnitId } from '../state.js';
 import { navigate, withQuery } from '../router.js';
 import { focusSelectControl } from '../search-select.js';
 import {
@@ -279,7 +279,7 @@ export async function renderForm(ctx, options = {}) {
   const units = (reqMeta.units && reqMeta.units.length ? reqMeta.units : meta.units) || [];
   const departments = (reqMeta.departments && reqMeta.departments.length ? reqMeta.departments : meta.departments) || [];
   const itemList = reqMeta.items || [];
-  const selectedUnit = rfq ? rfq.unitId : (units.length === 1 ? units[0].id : '');
+  const selectedUnit = rfq ? rfq.unitId : ((units.length === 1 ? units[0].id : '') || defaultUnitId(units));
   const initialLines = rfqItems.length ? rfqItems : [{ quantity: 1 }];
   const selectedVendors = new Set(invited.map((v) => Number(v.vendorId)));
   const rfqGeneralTerms = rfq?.generalTerms || generalTermsFallback(meta);

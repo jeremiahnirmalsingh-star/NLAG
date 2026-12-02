@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { state, can, memberUnits } from '../state.js';
+import { state, can, memberUnits, defaultUnitId } from '../state.js';
 import { navigate, reloadPage } from '../router.js';
 import { openQuickAdd } from '../quick-add.js';
 import {
@@ -186,7 +186,7 @@ export async function renderForm(ctx, options = {}) {
                     <button type="button" class="btn btn-sm" data-add-vendor>${icon('plus')} Add new</button>
                   </div>
                 </div>
-        ${field({ label: 'Unit', name: 'unitId', type: 'select', value: bill.unitId || state.currentUnitIds[0] || (state.user && state.user.unitId) || '', options: [{ value: '', label: '\u2014 Select unit \u2014' }, ...memberUnits().map((u) => ({ value: u.id, label: u.name }))], required: true })}
+        ${field({ label: 'Unit', name: 'unitId', type: 'select', value: bill.unitId || state.currentUnitIds[0] || (state.user && state.user.unitId) || defaultUnitId(), options: [{ value: '', label: '\u2014 Select unit \u2014' }, ...memberUnits().map((u) => ({ value: u.id, label: u.name }))], required: true })}
                 ${field({ label: 'Bill Type', name: 'billType', type: 'select', value: bill.billType || 'credit', options: [
                   { value: 'credit', label: 'Credit Bill' },
                   { value: 'cash', label: 'Cash Bill' },

@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { can, state } from '../state.js';
+import { can, state, DEFAULT_UNIT_NAME } from '../state.js';
 import { navigate } from '../router.js';
 import {
   esc, icon, statusBadge, emptyState, toast, field, modal, confirmDialog,
@@ -12,9 +12,12 @@ const STATUS_OPTIONS = [
 ];
 
 function defaultUnitId(units) {
+  const wanted = String(DEFAULT_UNIT_NAME || '').trim().toLowerCase();
+  const found = (units || []).find((u) => String(u.name || '').trim().toLowerCase() === wanted);
+  if (found) return String(found.id);
   const ids = state.currentUnitIds.length ? state.currentUnitIds : state.memberUnitIds;
-  const found = units.find((u) => String(u.id) === String(ids[0]));
-  return found ? String(found.id) : (units.length ? String(units[0].id) : '');
+  const fallback = (units || []).find((u) => String(u.id) === String(ids[0]));
+  return fallback ? String(fallback.id) : (units.length ? String(units[0].id) : '');
 }
 
 function optionsHtml(options, selected) {
