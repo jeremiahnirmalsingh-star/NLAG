@@ -3,6 +3,7 @@ import { state, applyBootstrap, can, memberUnits, setCurrentUnits } from './stat
 import { esc, icon, initials, relTime, fmtDate, toast, modal } from './ui.js';
 import { parseHash, navigate, reloadPage, withQuery } from './router.js';
 import { installQuickAdds, attachQuickAdds } from './quick-add.js';
+import { installSearchSelects, attachSearchSelects } from './search-select.js';
 import {
   startSessionTimeout, stopSessionTimeout, broadcastLogout, getLastActivityAt,
 } from './session.js';
@@ -209,6 +210,7 @@ function adoptPathAsHash() {
 
 async function boot() {
   installQuickAdds();
+  installSearchSelects();
   adoptPathAsHash();
   try {
     const me = await api.get('/api/auth/me', { silent: true });
@@ -711,6 +713,7 @@ async function render() {
   try {
     await routePage(route, ctx);
     attachQuickAdds(view);
+    attachSearchSelects(view);
   } catch (err) {
     if (err.status === 401) return;
     view.innerHTML = `<div class="card"><div class="empty">

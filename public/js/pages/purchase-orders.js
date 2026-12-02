@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { can, state } from '../state.js';
 import { navigate, withQuery } from '../router.js';
 import { openQuickAdd } from '../quick-add.js';
+import { focusSelectControl } from '../search-select.js';
 import {
   esc, icon, money, num, statusBadge, emptyState, toast, field, modal, confirmDialog, actionDialog, fmtDate,
   roundRupee, roundOffAmount, roundOffControl, syncRoundOffInput, readRoundOffOverride, bindRoundOffControl,
@@ -685,6 +686,9 @@ export async function renderForm(ctx, options = {}) {
                 </div>
               </div>
               <div class="po-lines" id="po-lines">${poLineRow(itemList)}</div>
+              <div class="row" style="padding:12px 16px 0;justify-content:flex-start">
+                <button class="btn btn-sm" type="button" data-add-line-bottom>${icon('plus')} Add line</button>
+              </div>
               <div class="row" style="justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--border)">
                 <div style="text-align:right" class="small">
                   <div class="row"><span class="muted">Taxable value</span><span data-po-subtotal>${money(0)}</span></div>
@@ -823,12 +827,16 @@ export async function renderForm(ctx, options = {}) {
     ['discountPercent','discountAmount','freightCharges','loadingCharges','otherCharges'].forEach((n) => {
       form.querySelector(`[name="${n}"]`)?.addEventListener('input', () => recalcPoForm(form));
     });
-    form.querySelector('[data-add-line]').addEventListener('click', () => {
+    const addLine = () => {
       lines.insertAdjacentHTML('beforeend', poLineRow(itemList));
-      bindLine(lines.querySelector('[data-po-line]:last-child'));
+      const row = lines.querySelector('[data-po-line]:last-child');
+      bindLine(row);
       renumberPoLines(form);
       recalcPoForm(form);
-    });
+      row.scrollIntoView({ block: 'center' });
+      focusSelectControl(row.querySelector('[data-item]'));
+    };
+    form.querySelectorAll('[data-add-line], [data-add-line-bottom]').forEach((btn) => btn.addEventListener('click', addLine));
     form.querySelector('[data-add-vendor]')?.addEventListener('click', () => {
       void openQuickAdd('vendor', form.vendorId);
     });
@@ -962,6 +970,9 @@ export async function renderForm(ctx, options = {}) {
             <div class="card-head"><div><h3>Items</h3><div class="sub">Each line is a full-width card so every field stays readable while you type</div></div>
               <button class="btn btn-sm" type="button" data-add-line>${icon('plus')} Add line</button></div>
             <div class="po-lines" id="po-lines">${initialLines.map((line) => poLineRow(itemList, line)).join('')}</div>
+            <div class="row" style="padding:12px 16px 0;justify-content:flex-start">
+              <button class="btn btn-sm" type="button" data-add-line-bottom>${icon('plus')} Add line</button>
+            </div>
             <div class="row" style="justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--border)">
               <div style="text-align:right" class="small">
                 <div class="row"><span class="muted">Taxable value</span><span data-po-subtotal>${money(0)}</span></div>
@@ -1033,12 +1044,16 @@ export async function renderForm(ctx, options = {}) {
   });
   recalcPoForm(form);
   bindRoundOffControl(form, () => recalcPoForm(form));
-  form.querySelector('[data-add-line]').addEventListener('click', () => {
+  const addLine = () => {
     lines.insertAdjacentHTML('beforeend', poLineRow(itemList));
-    bindPoLine(lines.querySelector('[data-po-line]:last-child'), form, itemList);
+    const row = lines.querySelector('[data-po-line]:last-child');
+    bindPoLine(row, form, itemList);
     renumberPoLines(form);
     recalcPoForm(form);
-  });
+    row.scrollIntoView({ block: 'center' });
+    focusSelectControl(row.querySelector('[data-item]'));
+  };
+  form.querySelectorAll('[data-add-line], [data-add-line-bottom]').forEach((btn) => btn.addEventListener('click', addLine));
 
   ctx.view.querySelector('[data-save]').addEventListener('click', async () => {
     alertBox.classList.add('hidden');

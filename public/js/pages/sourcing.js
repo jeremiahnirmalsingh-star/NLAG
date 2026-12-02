@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { can, state } from '../state.js';
 import { navigate, withQuery } from '../router.js';
+import { focusSelectControl } from '../search-select.js';
 import {
   esc, icon, money, num, statusBadge, emptyState, toast, field, modal, confirmDialog, actionDialog, fmtDate,
   roundRupee, roundOffAmount, roundOffControl, syncRoundOffInput, bindRoundOffControl,
@@ -329,6 +330,9 @@ export async function renderForm(ctx, options = {}) {
                 <tbody>${initialLines.map((line) => lineRow(itemList, line)).join('')}</tbody>
               </table>
             </div>
+            <div class="row" style="padding:10px 14px 0;justify-content:flex-start">
+              <button class="btn btn-sm" type="button" data-add-line-bottom>${icon('plus')} Add line</button>
+            </div>
             <div class="row" style="justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--border)">
               <div style="text-align:right"><div class="small muted">Estimated total</div><div class="strong" data-grand-total>${money(0)}</div></div>
             </div>
@@ -374,11 +378,15 @@ export async function renderForm(ctx, options = {}) {
   tbody.querySelectorAll('[data-line]').forEach((row) => bindLine(row, form, itemList));
   recalcForm(form);
 
-  form.querySelector('[data-add-line]').addEventListener('click', () => {
+  const addLine = () => {
     tbody.insertAdjacentHTML('beforeend', lineRow(itemList));
-    bindLine(tbody.querySelector('[data-line]:last-child'), form, itemList);
+    const row = tbody.querySelector('[data-line]:last-child');
+    bindLine(row, form, itemList);
     recalcForm(form);
-  });
+    row.scrollIntoView({ block: 'center' });
+    focusSelectControl(row.querySelector('[data-item]'));
+  };
+  form.querySelectorAll('[data-add-line], [data-add-line-bottom]').forEach((btn) => btn.addEventListener('click', addLine));
 
   function showError(message) {
     alertBox.innerHTML = `${icon('alert')} ${esc(message)}`;

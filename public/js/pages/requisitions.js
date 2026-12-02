@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { can } from '../state.js';
 import { navigate, withQuery } from '../router.js';
+import { focusSelectControl } from '../search-select.js';
 import {
   esc, icon, money, num, statusBadge, emptyState, toast, field, modal, confirmDialog, actionDialog, fmtDate,
   roundRupee, roundOffAmount, roundOffControl, syncRoundOffInput, readRoundOffOverride, bindRoundOffControl,
@@ -337,6 +338,9 @@ export async function renderForm(ctx, options = {}) {
               <tbody>${initialLines.map((line) => lineRow(itemList, line)).join('')}</tbody>
             </table>
           </div>
+          <div class="row" style="padding:10px 14px 0;justify-content:flex-start">
+            <button class="btn btn-sm" type="button" data-add-line-bottom>${icon('plus')} Add line</button>
+          </div>
           <div class="form-grid" style="padding:12px 14px;border-top:1px solid var(--border)">
             ${field({ label: 'Header discount %', name: 'discountPercent', type: 'number', value: requisition?.discountPercent ?? 0, attrs: 'min="0" max="100" step="0.01"' })}
             ${field({ label: 'Header flat discount', name: 'discountAmount', type: 'number', value: requisition?.discountAmount ?? 0, attrs: 'min="0" step="0.01"' })}
@@ -527,11 +531,15 @@ export async function renderForm(ctx, options = {}) {
   tbody.querySelectorAll('[data-line]').forEach(bindRow);
   recalc();
 
-  form.querySelector('[data-add-line]').addEventListener('click', () => {
+  const addLine = () => {
     tbody.insertAdjacentHTML('beforeend', lineRow(itemList));
-    bindRow(tbody.querySelector('[data-line]:last-child'));
+    const row = tbody.querySelector('[data-line]:last-child');
+    bindRow(row);
     recalc();
-  });
+    row.scrollIntoView({ block: 'center' });
+    focusSelectControl(row.querySelector('[data-item]'));
+  };
+  form.querySelectorAll('[data-add-line], [data-add-line-bottom]').forEach((btn) => btn.addEventListener('click', addLine));
 
   form.querySelector('[data-unit]').addEventListener('change', () => {
     const unitId = Number(form.unitId.value);
