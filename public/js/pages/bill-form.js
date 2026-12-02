@@ -154,7 +154,7 @@ export async function renderForm(ctx, options = {}) {
     ${detail && detail.bill.status === 'hold' ? `<div class="alert alert-info">${icon('info')}<div><b>A clarification was requested on this bill.</b> You may update the bill and resubmit, or respond from the bill detail page.</div></div>` : ''}
 
     <form id="bill-form" novalidate data-saved-round-off="${esc(bill.roundOff ?? '')}">
-      <div class="grid grid-1-2" style="align-items:start">
+      <div class="stack" style="display:block">
         <div class="stack">
           <div class="card">
             <div class="card-head"><div><h3>Bill Details</h3><div class="sub">Vendor and invoice information</div></div></div>
@@ -186,7 +186,7 @@ export async function renderForm(ctx, options = {}) {
                     <button type="button" class="btn btn-sm" data-add-vendor>${icon('plus')} Add new</button>
                   </div>
                 </div>
-        ${field({ label: 'Unit', name: 'unitId', type: 'select', value: bill.unitId || state.currentUnitIds[0] || (state.user && state.user.unitId) || defaultUnitId(), options: [{ value: '', label: '\u2014 Select unit \u2014' }, ...memberUnits().map((u) => ({ value: u.id, label: u.name }))], required: true })}
+        ${field({ label: 'Unit', name: 'unitId', type: 'select', value: bill.unitId || (id ? bill.unitId : defaultUnitId()), options: [{ value: '', label: '\u2014 Select unit \u2014' }, ...memberUnits().map((u) => ({ value: u.id, label: u.name }))], required: true })}
                 ${field({ label: 'Bill Type', name: 'billType', type: 'select', value: bill.billType || 'credit', options: [
                   { value: 'credit', label: 'Credit Bill' },
                   { value: 'cash', label: 'Cash Bill' },
