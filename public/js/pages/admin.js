@@ -158,7 +158,7 @@ function openUserDialog(user, roles) {
               return `<label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" name="unitIds" value="${u.id}" ${checked} /> ${u.name}</label>`;
             }).join('')}
           </div>
-          <div class="hint">Staff see only their own unit's bills. Administrator-level roles see all units together. Only super administrators can be unit-less. Select at least one unit.</div>
+          <div class="hint">Staff see bills from the units assigned to them. Administrator-level roles see all units together. Only super administrators can be unit-less. Select at least one unit.</div>
         </div>
         ${editing ? '' : field({ label: 'Temporary Password', name: 'password', type: 'password', required: true, hint: 'Minimum 8 characters. The user can change it after signing in.' })}
         ${field({ label: 'Status', name: 'status', type: 'select', value: user ? user.status : 'Active', options: [

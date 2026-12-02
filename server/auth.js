@@ -115,8 +115,9 @@ function seesAllUnits(user) {
 
 /* The units a request works in. The X-Unit-Id header may hold one or more comma
    separated unit ids; every one must be a membership of the user. Without the
-   header, administrator-level roles get all their units and everyone else gets
-   their home unit. */
+   header, a user starts with every active unit assigned to them, so multi-unit
+   staff do not land on an empty register because one unit became their "home".
+   The unit picker can still narrow the selection. */
 function currentUnitIds(db, user, requested) {
   if (!user) return [];
   if (requested !== undefined && requested !== null && String(requested).trim() !== '') {
@@ -129,9 +130,17 @@ function currentUnitIds(db, user, requested) {
     return ids;
   }
   if (seesAllUnits(user)) return memberUnitIds(db, user.id);
-  if (user.unit_id) return [Number(user.unit_id)];
-  const first = db.prepare('SELECT unit_id FROM user_units WHERE user_id = ? ORDER BY unit_id LIMIT 1').get(user.id);
-  return first ? [Number(first.unit_id)] : [];
+  const assigned = db
+    .prepare(
+      `SELECT uu.unit_id FROM user_units uu
+         JOIN units u ON u.id = uu.unit_id
+        WHERE uu.user_id = ? AND u.active = 1
+        ORDER BY uu.unit_id`
+    )
+    .all(user.id)
+    .map((row) => Number(row.unit_id));
+  if (assigned.length) return assigned;
+  return user.unit_id ? [Number(user.unit_id)] : [];
 }
 
 function memberUnitIds(db, userId) {

@@ -322,7 +322,7 @@ function renderLogin(message = '') {
       startSessionTimeout(data.sessionTimeoutMs);
       await loadBootstrap();
       shellReady = false;
-      navigate('/', { replace: true });
+      navigate(landingPath(), { replace: true });
     } catch (err) {
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
@@ -335,6 +335,19 @@ function renderLogin(message = '') {
 /* ------------------------------------------------------------------ */
 /* Shell                                                               */
 /* ------------------------------------------------------------------ */
+/* Where a signed-in user should land. Roles that do not have dashboard.view
+   start on their first permitted section instead of hitting a 403 on sign-in. */
+function landingPath() {
+  if (can('dashboard.view')) return '/';
+  if (can('bill.view')) return '/bills';
+  if (can('po.view')) return '/procurement-dashboard';
+  for (const group of NAV) {
+    const item = group.items.find((entry) => can(entry.permission));
+    if (item) return item.path;
+  }
+  return '/';
+}
+
 function navHtml() {
   return NAV.map((group) => {
     const items = group.items.filter((item) => can(item.permission));
@@ -676,7 +689,7 @@ async function render() {
     return;
   }
   if (route.path === '/login') {
-    navigate('/', { replace: true });
+    navigate(landingPath(), { replace: true });
     return;
   }
 
@@ -720,7 +733,14 @@ async function routePage(route, ctx) {
     return true;
   };
 
-  if (p.length === 0) return dashboardPage.render(ctx);
+  if (p.length === 0) {
+    if (!can('dashboard.view')) {
+      const fallback = landingPath();
+      if (fallback !== '/') return navigate(fallback, { replace: true });
+      return guard('dashboard.view');
+    }
+    return dashboardPage.render(ctx);
+  }
   if (p[0] === 'bills') {
     if (!guard('bill.view')) return;
     if (p[1] === 'new') return billsPage.renderForm(ctx);

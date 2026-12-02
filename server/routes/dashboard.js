@@ -242,9 +242,10 @@ module.exports = function registerDashboardRoutes(router) {
     };
   });
 
-  /* Dedicated procurement dashboard (Phase 3). */
+  /* Dedicated procurement dashboard (Phase 3). Gated by po.view so roles such
+     as Store Incharge and Department Head can open it from the Procurement menu. */
   router.get('/api/procurement/dashboard', async (ctx) => {
-    auth.guard(ctx.user, 'dashboard.view');
+    auth.guard(ctx.user, 'po.view');
     const db = ctx.db;
     const ids = unitScope(ctx);
     const ph = inList(ids);
