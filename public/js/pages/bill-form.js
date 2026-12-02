@@ -208,12 +208,6 @@ export async function renderForm(ctx, options = {}) {
                 </div>
               </div>
             </div>
-            <div class="form-section">
-              <div class="form-grid">
-                ${field({ label: 'Particulars', name: 'particulars', value: bill.particulars || '', placeholder: 'Short description of the expense', required: true, span: true })}
-                ${field({ label: 'Description', name: 'description', type: 'textarea', value: bill.description || '', placeholder: 'Detailed description, purpose and context', span: true })}
-              </div>
-            </div>
           </div>
 
           <div class="card">
@@ -277,6 +271,8 @@ export async function renderForm(ctx, options = {}) {
                       <div class="input" style="background:#f6f8fb;font-weight:700;display:flex;align-items:center" data-net>${money(bill.netAmount || 0)}</div>
                       <div class="hint">Basic + tax + transport.</div>
                     </div>
+                    ${field({ label: 'Particulars', name: 'particulars', value: bill.particulars || '', placeholder: 'Short description of the expense', required: true, span: true })}
+                    ${field({ label: 'Description', name: 'description', type: 'textarea', value: bill.description || '', placeholder: 'Detailed description, purpose and context', span: true })}
                   </div>
                 </div>
               </div>
