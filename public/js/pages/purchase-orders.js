@@ -2181,7 +2181,8 @@ export async function renderGrnForm(ctx, options = {}) {
     grn = detail.grn;
     po = detail.purchaseOrder;
     items = detail.items || [];
-    if (grn.status !== 'draft') throw new Error('Only draft goods receipts can be edited.');
+    /* Non-draft direct (no-PO) receipts can still be opened to correct vendor name. */
+    if (grn.status !== 'draft' && (po || grn.poId)) throw new Error('Only draft goods receipts can be edited.');
   }
 
   const purchaseOrders = meta.purchaseOrders || [];
@@ -2225,9 +2226,13 @@ export async function renderGrnForm(ctx, options = {}) {
                     <select class="select" name="unitId" data-direct-unit>
                       ${grnUnitList.map((u) => `<option value="${u.id}" ${String(u.id) === String(defaultGrnUnitId) ? 'selected' : ''}>${esc(u.name)} (${esc(u.code)})</option>`).join('')}
                     </select></div>`}
-                ${editId ? '' : `<div class="field" data-direct-vendor-wrap ${selectedPo ? 'hidden' : ''}><label>Vendor Name</label>
+                ${editId && !po
+                  ? `<div class="field" data-direct-vendor-wrap><label>Vendor Name</label>
+                    <input class="input" name="vendorName" placeholder="Vendor / supplier name for this direct receipt" value="${esc(grn?.vendorName || '')}" />
+                    <div class="hint">Vendor for this direct receipt (no purchase order).</div></div>`
+                  : (editId ? '' : `<div class="field" data-direct-vendor-wrap ${selectedPo ? 'hidden' : ''}><label>Vendor Name</label>
                     <input class="input" name="vendorName" placeholder="Vendor / supplier name for this direct receipt" value="" />
-                    <div class="hint">Required for direct receipts without a purchase order.</div></div>`}
+                    <div class="hint">Required for direct receipts without a purchase order.</div></div>`)}
                 <div class="field"><label>Received date</label><input class="input" type="date" name="receivedDate" value="${esc(grn?.receivedDate || meta.today || todayInput())}" /></div>
                 <div class="field"><label>Store</label>
                   <select class="select" name="storeId" data-store>
@@ -2386,6 +2391,7 @@ export async function renderGrnForm(ctx, options = {}) {
       challanDate: form.challanDate.value || null,
       vehicleNo: form.vehicleNo.value.trim(),
       remarks: form.remarks.value.trim(),
+      vendorName: form.querySelector('[name="vendorName"]')?.value.trim() ?? null,
       excessAuthorized: form.querySelector('[data-excess]').checked,
       roundOff: readRoundOffOverride(
         form.querySelector('[name="roundOff"]'),

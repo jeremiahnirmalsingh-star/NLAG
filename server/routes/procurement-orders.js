@@ -2263,7 +2263,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
       items,
       purchaseOrder: po ? poOut(po) : null,
       actions: {
-        canEdit: grn.status === 'draft' && auth.can(ctx.user, 'grn.manage'),
+        canEdit: (grn.status === 'draft' || !grn.po_id) && auth.can(ctx.user, 'grn.manage'),
         canPost: grn.status === 'draft' && auth.can(ctx.user, 'grn.manage'),
         canCancel: grn.status === 'draft' && auth.can(ctx.user, 'grn.manage'),
       },
@@ -2273,8 +2273,24 @@ module.exports = function registerProcurementOrderRoutes(router) {
   router.put('/api/procurement/grns/:id', async (ctx) => {
     auth.guard(ctx.user, 'grn.manage');
     const grn = getGrn(ctx, ctx.params.id);
-    if (grn.status !== 'draft') throw new HttpError(400, 'Only draft goods receipts can be edited.');
     const body = ctx.body || {};
+    const isDirect = !grn.po_id;
+
+    /* Vendor capture for direct (no-PO) receipts. */
+    const vendorName = body.vendorName === undefined ? (grn.vendor_name || null) : (optionalText(body, 'vendorName', 200) || null);
+    const vendorId = optionalId(body, 'vendorId') || matchVendorId(ctx.db, vendorName) || null;
+
+    /* Non-draft goods receipts: only vendor name can be corrected, and only on
+       direct (no-PO) receipts. Posted PO receipts remain uneditable. */
+    if (grn.status !== 'draft') {
+      if (!isDirect) throw new HttpError(400, 'Only draft goods receipts can be edited.');
+      ctx.db
+        .prepare('UPDATE grns SET vendor_name=?, vendor_id=?, updated_at=? WHERE id=?')
+        .run(vendorName, vendorId, nowIso(), grn.id);
+      audit(ctx, 'UPDATE', 'grn', grn.id, { grnNo: grn.grn_no, vendorName: grn.vendor_name || null }, { vendorName, vendorId });
+      return { ok: true };
+    }
+
     const storeId = body.storeId === undefined ? grn.store_id : optionalId(body, 'storeId');
     if (storeId) {
       const store = ctx.db.prepare('SELECT * FROM stores WHERE id = ? AND deleted_at IS NULL').get(storeId);
@@ -2299,7 +2315,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
       .prepare(
         `UPDATE grns SET store_id=?, received_date=?, challan_no=?, challan_date=?, vehicle_no=?,
            remarks=?, discount_percent=?, flat_discount_amount=?, discount_amount=?, round_off=?,
-           excess_authorized=?, updated_at=? WHERE id=?`
+           excess_authorized=?, vendor_name=?, vendor_id=?, updated_at=? WHERE id=?`
       )
       .run(
         storeId,
@@ -2311,6 +2327,8 @@ module.exports = function registerProcurementOrderRoutes(router) {
         headerDiscount.discountPercent, headerDiscount.flatDiscountAmount, headerDiscount.discountAmount,
         grnAmounts.roundOff,
         body.excessAuthorized === undefined ? Number(grn.excess_authorized) : (body.excessAuthorized ? 1 : 0),
+        isDirect ? vendorName : (grn.vendor_name || null),
+        isDirect ? vendorId : (grn.vendor_id || null),
         now, grn.id
       );
     audit(ctx, 'UPDATE', 'grn', grn.id, { grnNo: grn.grn_no }, {
