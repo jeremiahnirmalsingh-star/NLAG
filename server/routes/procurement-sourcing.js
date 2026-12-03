@@ -905,7 +905,7 @@ module.exports = function registerProcurementSourcingRoutes(router) {
         .run(
           quotationNo, rfq.id, vendorId, quotationDate, validUntil,
           subtotal, taxAmount, document.discountPercent, document.discountAmount, totalAmount, document.roundOff,
-          deliveryDays, optionalText(body, 'paymentTerms', 500), optionalText(body, 'warrantyTerms', 500),
+          deliveryDays, optionalText(body, 'paymentTerms', 2000), optionalText(body, 'warrantyTerms', 500),
           generalTerms, optionalText(body, 'remarks', 1000), ctx.user.id, now, now
         );
       id = Number(res.lastInsertRowid);
@@ -1034,7 +1034,7 @@ module.exports = function registerProcurementSourcingRoutes(router) {
           body.validUntil === undefined ? quotation.valid_until : optionalDate(body, 'validUntil'),
           subtotal, taxAmount, document.discountPercent, document.discountAmount, totalAmount, document.roundOff,
           body.deliveryDays === undefined ? quotation.delivery_days : Math.max(0, Math.floor(Number(body.deliveryDays) || 0)),
-          body.paymentTerms === undefined ? quotation.payment_terms : optionalText(body, 'paymentTerms', 500),
+          body.paymentTerms === undefined ? quotation.payment_terms : optionalText(body, 'paymentTerms', 2000),
           body.warrantyTerms === undefined ? quotation.warranty_terms : optionalText(body, 'warrantyTerms', 500),
           generalTerms,
           body.remarks === undefined ? quotation.remarks : optionalText(body, 'remarks', 1000),

@@ -722,8 +722,8 @@ export async function renderForm(ctx, options = {}) {
               <div class="form-grid">
                 ${field({ label: 'PO Date', name: 'poDate', type: 'date', value: meta.today || todayInput() })}
                 ${field({ label: 'Delivery Date', name: 'deliveryDate', type: 'date', value: '' })}
-                ${field({ label: 'Payment Terms', name: 'paymentTerms', value: '', span: true, placeholder: 'e.g. 30 days from invoice' })}
-                ${field({ label: 'Delivery Terms', name: 'deliveryTerms', value: '', span: true, placeholder: 'Place and mode of delivery' })}
+                ${field({ label: 'Payment Terms', name: 'paymentTerms', type: 'textarea', value: '', span: true, placeholder: 'e.g. 30 days from invoice' })}
+                ${field({ label: 'Delivery Terms', name: 'deliveryTerms', type: 'textarea', value: '', span: true, placeholder: 'Place and mode of delivery' })}
                 ${field({ label: 'Terms & conditions', name: 'terms', type: 'textarea', value: '', span: true })}
                 ${field({ label: 'Notes', name: 'notes', type: 'textarea', value: '', span: true })}
               </div>
@@ -958,8 +958,8 @@ export async function renderForm(ctx, options = {}) {
               <div class="form-grid">
                 ${field({ label: 'PO Date', name: 'poDate', type: 'date', value: po.poDate || '' })}
                 ${field({ label: 'Delivery Date', name: 'deliveryDate', type: 'date', value: po.deliveryDate || '' })}
-                ${field({ label: 'Payment Terms', name: 'paymentTerms', value: po.paymentTerms || '', span: true })}
-                ${field({ label: 'Delivery Terms', name: 'deliveryTerms', value: po.deliveryTerms || '', span: true })}
+                ${field({ label: 'Payment Terms', name: 'paymentTerms', type: 'textarea', value: po.paymentTerms || '', span: true })}
+                ${field({ label: 'Delivery Terms', name: 'deliveryTerms', type: 'textarea', value: po.deliveryTerms || '', span: true })}
                 ${field({ label: 'Terms & conditions', name: 'terms', type: 'textarea', value: po.terms || '', span: true })}
                 ${field({ label: 'Notes', name: 'notes', type: 'textarea', value: po.notes || '', span: true })}
                 ${field({ label: 'Reference', name: 'reference', value: po.reference || '', span: true, placeholder: 'Manually entered reference, printed on the PO' })}
@@ -1477,8 +1477,8 @@ export async function renderDetail(ctx, options = {}) {
             <textarea class="textarea" data-rev-reason rows="2" placeholder="Why is this purchase order being revised?"></textarea></div>
           <div class="field"><label>PO date</label><input class="input" type="date" data-rev-date value="${esc(po.poDate || '')}" /></div>
           <div class="field"><label>Delivery date</label><input class="input" type="date" data-rev-delivery value="${esc(po.deliveryDate || '')}" /></div>
-          <div class="field span-2"><label>Payment terms</label><input class="input" data-rev-payment value="${esc(po.paymentTerms || '')}" /></div>
-          <div class="field span-2"><label>Delivery terms</label><input class="input" data-rev-dterms value="${esc(po.deliveryTerms || '')}" /></div>
+          <div class="field span-2"><label>Payment terms</label><textarea class="textarea" data-rev-payment rows="2">${esc(po.paymentTerms || '')}</textarea></div>
+          <div class="field span-2"><label>Delivery terms</label><textarea class="textarea" data-rev-dterms rows="2">${esc(po.deliveryTerms || '')}</textarea></div>
           <div class="field span-2"><label>Notes</label><textarea class="textarea" data-rev-notes rows="2">${esc(po.notes || '')}</textarea></div>
           <div class="field"><label>Discount %</label><input class="input" name="discountPercent" type="number" min="0" max="100" step="0.01" value="${esc(po.discountPercent ?? 0)}" /></div>
           <div class="field"><label>Discount amount</label><input class="input" name="discountAmount" type="number" min="0" step="0.01" value="${esc(headerFlat)}" /></div>

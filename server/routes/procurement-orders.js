@@ -1367,7 +1367,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
       rfqId = statement.rfq_id;
       quotationId = quotation.id;
       vendorId = quotation.vendor_id;
-      paymentTerms = body.paymentTerms === undefined ? quotation.payment_terms : optionalText(body, 'paymentTerms', 500);
+      paymentTerms = body.paymentTerms === undefined ? quotation.payment_terms : optionalText(body, 'paymentTerms', 2000);
       lines = quoteLines.map((line, index) => {
         /* quotation_items.discount_amount stores the applied total. Recover
          * the flat part so parseLine() does not add the percent twice. */
@@ -1421,7 +1421,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
       }
 
       lines = poLines(ctx, body);
-      paymentTerms = body.paymentTerms === undefined ? '' : optionalText(body, 'paymentTerms', 500);
+      paymentTerms = body.paymentTerms === undefined ? '' : optionalText(body, 'paymentTerms', 2000);
       auditSource = { direct: true };
     }
 
@@ -1456,7 +1456,7 @@ module.exports = function registerProcurementOrderRoutes(router) {
           headerDiscount.discountAmount,
           Number(body.freightCharges) || 0, Number(body.loadingCharges) || 0, Number(body.otherCharges) || 0,
           paymentTerms,
-          optionalText(body, 'deliveryTerms', 500), optionalText(body, 'terms', 2000),
+          optionalText(body, 'deliveryTerms', 2000), optionalText(body, 'terms', 2000),
           optionalText(body, 'notes', 1000), optionalText(body, 'reference', 200),
           0, ...poDeliveryParams(deliveryValues), ctx.user.id, now, now
         );
@@ -1643,8 +1643,8 @@ module.exports = function registerProcurementOrderRoutes(router) {
           body.loadingCharges === undefined ? po.loading_charges : (Number(body.loadingCharges) || 0),
           body.otherCharges === undefined ? po.other_charges : (Number(body.otherCharges) || 0),
           headerDiscount.discountPercent, headerDiscount.flatDiscountAmount, headerDiscount.discountAmount,
-          body.paymentTerms === undefined ? po.payment_terms : optionalText(body, 'paymentTerms', 500),
-          body.deliveryTerms === undefined ? po.delivery_terms : optionalText(body, 'deliveryTerms', 500),
+          body.paymentTerms === undefined ? po.payment_terms : optionalText(body, 'paymentTerms', 2000),
+          body.deliveryTerms === undefined ? po.delivery_terms : optionalText(body, 'deliveryTerms', 2000),
           body.terms === undefined ? po.terms : optionalText(body, 'terms', 2000),
           body.notes === undefined ? po.notes : optionalText(body, 'notes', 1000),
           body.reference === undefined ? (po.reference || '') : optionalText(body, 'reference', 200),
@@ -1838,8 +1838,8 @@ module.exports = function registerProcurementOrderRoutes(router) {
         )
         .run(
           poDate, deliveryDate,
-          body.paymentTerms === undefined ? po.payment_terms : optionalText(body, 'paymentTerms', 500),
-          body.deliveryTerms === undefined ? po.delivery_terms : optionalText(body, 'deliveryTerms', 500),
+          body.paymentTerms === undefined ? po.payment_terms : optionalText(body, 'paymentTerms', 2000),
+          body.deliveryTerms === undefined ? po.delivery_terms : optionalText(body, 'deliveryTerms', 2000),
           body.terms === undefined ? po.terms : optionalText(body, 'terms', 2000),
           body.notes === undefined ? po.notes : optionalText(body, 'notes', 1000),
           body.reference === undefined ? (po.reference || '') : optionalText(body, 'reference', 200),
