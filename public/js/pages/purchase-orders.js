@@ -1864,14 +1864,6 @@ export async function renderPrint(ctx, options = {}) {
         </div>` : ''}
 
         <div class="rp-terms-totals">
-          <div class="rp-terms">
-            <h3>Terms and Conditions :</h3>
-            ${termsLines.length ? termsLines.map((line) => `<div>${esc(line)}</div>`).join('') : '<div>—</div>'}
-            <div class="rp-extra-terms">
-              ${textRow('Payment Terms', po.paymentTerms)}
-              ${textRow('Delivery Terms', po.deliveryTerms)}
-            </div>
-          </div>
           <div class="rp-totals">
             ${totalRow('Total Taxable Amount', taxableValue)}
             ${totalRow('SGST Amount', gstTotals.sgst)}
@@ -1883,6 +1875,14 @@ export async function renderPrint(ctx, options = {}) {
             ${totalRow('Loading Charges', po.loadingCharges)}
             ${totalRow('Others', po.otherCharges)}
             <div class="rp-total-row grand"><span>Total Amount</span><span>${money(po.totalAmount)}</span></div>
+          </div>
+          <div class="rp-terms">
+            <h3>Terms and Conditions :</h3>
+            ${termsLines.length ? termsLines.map((line) => `<div>${esc(line)}</div>`).join('') : '<div>—</div>'}
+            <div class="rp-extra-terms">
+              ${textRow('Payment Terms', po.paymentTerms)}
+              ${textRow('Delivery Terms', po.deliveryTerms)}
+            </div>
           </div>
         </div>
 

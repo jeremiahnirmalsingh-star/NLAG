@@ -706,7 +706,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .rp-ref-table th, .rp-ref-table th.num { text-align: center; vertical-align: middle; }
 .rp-ref-table .rp-product-name { font-size: 10.5px; font-weight: 700; margin-bottom: 2px; }
 .rp-ref-table td .small { font-size: 9px; line-height: 1.3; }
-.rp-terms-totals { display: grid; grid-template-columns: 1.25fr .9fr; gap: 26px; margin-top: 14px; font-size: 9.5px; }
+.rp-terms-totals { display: grid; grid-template-columns: 1fr; gap: 26px; margin-top: 14px; font-size: 9.5px; }
 .rp-terms h3, .rp-totals h3 { font-size: 11px; margin: 0 0 5px; color: #123c69; border-bottom: 1px solid #c9d4e0; padding-bottom: 3px; }
 .rp-terms div { margin: 3px 0; }
 .rp-extra-terms { margin-top: 8px; padding-top: 6px; border-top: 1px dotted #c9d4e0; }

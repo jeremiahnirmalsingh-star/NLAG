@@ -11,9 +11,10 @@ import {
 export async function renderForm(ctx, options = {}) {
   const id = options.id ? Number(options.id) : null;
   let detail = null;
+  const billAdminOverride = ['super_admin', 'administrator', 'admin_pastor'].includes(state.user?.roleCode || '');
   if (id) {
     detail = await api.get(`/api/bills/${id}`);
-    if (!['draft', 'returned', 'hold'].includes(detail.bill.status)) {
+    if (!['draft', 'returned', 'hold'].includes(detail.bill.status) && !billAdminOverride) {
       toast('This bill can no longer be edited.', 'error');
       navigate(`/bills/${id}`, { replace: true });
       return;

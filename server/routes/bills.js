@@ -1064,7 +1064,8 @@ module.exports = function registerBillRoutes(router) {
     const id = Number(ctx.params.id);
     const bill = ctx.db.prepare('SELECT * FROM bills WHERE id = ?').get(id);
     if (!bill) throw new HttpError(404, 'Bill not found.');
-    if (!['draft', 'returned', 'hold'].includes(bill.status)) {
+    /* Administrators at level and above may edit released bills. */
+    if (!['draft', 'returned', 'hold'].includes(bill.status) && !auth.isAdministratorLevel(ctx.user)) {
       throw new HttpError(400, 'Only draft, returned or held bills can be edited.');
     }
     const body = ctx.body || {};
@@ -1167,11 +1168,17 @@ module.exports = function registerBillRoutes(router) {
   });
 
   router.delete('/api/bills/:id', async (ctx) => {
-    auth.guard(ctx.user, 'bill.delete');
+    /* Administrators at level and above hold delete authority over bills. */
+    if (!auth.can(ctx.user, 'bill.delete') && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(403, 'You do not have permission to perform this action.');
+    }
     const id = Number(ctx.params.id);
     const bill = ctx.db.prepare('SELECT * FROM bills WHERE id = ?').get(id);
     if (!bill) throw new HttpError(404, 'Bill not found.');
-    if (bill.status !== 'draft') throw new HttpError(400, 'Only draft bills can be deleted.');
+    /* Administrators at level and above may delete released bills. */
+    if (bill.status !== 'draft' && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(400, 'Only draft bills can be deleted.');
+    }
     clearBillImprestSettlement(ctx.db, id, nowIso());
     reverseBillAdjustments(ctx.db, id, ctx.user.id);
     ctx.db.prepare('DELETE FROM bills WHERE id = ?').run(id);

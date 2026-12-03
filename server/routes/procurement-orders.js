@@ -1526,11 +1526,13 @@ module.exports = function registerProcurementOrderRoutes(router) {
       invoices,
       photos: poPhotos(ctx.db, po.id),
       actions: {
-        canEdit: po.status === 'draft' && auth.can(ctx.user, 'po.manage'),
+        /* Administrators at level and above may edit or delete any purchase
+           order, released or not, irrespective of its original creator. */
+        canEdit: (po.status === 'draft' || auth.isAdministratorLevel(ctx.user)) && auth.can(ctx.user, 'po.manage'),
         canIssue: po.status === 'draft' && auth.can(ctx.user, 'po.manage'),
         canRevise: ['issued', 'partially_received'].includes(po.status) && auth.can(ctx.user, 'po.manage'),
         canCancel: ['draft', 'issued'].includes(po.status) && auth.can(ctx.user, 'po.manage'),
-        canDelete: po.status === 'draft' && auth.can(ctx.user, 'po.manage'),
+        canDelete: (po.status === 'draft' || auth.isAdministratorLevel(ctx.user)) && auth.can(ctx.user, 'po.manage'),
         canReceive: OPEN_PO_STATUSES.includes(po.status) && auth.can(ctx.user, 'grn.manage'),
         canInvoice: ['issued', 'partially_received', 'received', 'closed'].includes(po.status)
           && auth.can(ctx.user, 'invoice.manage'),
@@ -1600,9 +1602,16 @@ module.exports = function registerProcurementOrderRoutes(router) {
   });
 
   router.put('/api/procurement/purchase-orders/:id', async (ctx) => {
-    auth.guard(ctx.user, 'po.manage');
+    /* Administrators at level and above hold manage authority over purchase
+       orders, so the po.manage gate does not block them. */
+    if (!auth.can(ctx.user, 'po.manage') && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(403, 'You do not have permission to perform this action.');
+    }
     const po = getPo(ctx, ctx.params.id);
-    if (po.status !== 'draft') throw new HttpError(400, 'Only draft purchase orders can be edited.');
+    /* Administrators at level and above may edit released purchase orders. */
+    if (po.status !== 'draft' && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(400, 'Only draft purchase orders can be edited.');
+    }
     const body = ctx.body || {};
     const existingItems = poItems(ctx.db, po.id);
     const lines = body.items === undefined ? null : poLines(ctx, body, existingItems);
@@ -1657,9 +1666,16 @@ module.exports = function registerProcurementOrderRoutes(router) {
   });
 
   router.delete('/api/procurement/purchase-orders/:id', async (ctx) => {
-    auth.guard(ctx.user, 'po.manage');
+    /* Administrators at level and above hold manage authority over purchase
+       orders, so the po.manage gate does not block them. */
+    if (!auth.can(ctx.user, 'po.manage') && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(403, 'You do not have permission to perform this action.');
+    }
     const po = getPo(ctx, ctx.params.id);
-    if (po.status !== 'draft') throw new HttpError(400, 'Only draft purchase orders can be deleted.');
+    /* Administrators at level and above may delete released purchase orders. */
+    if (po.status !== 'draft' && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(400, 'Only draft purchase orders can be deleted.');
+    }
     const now = nowIso();
     ctx.db
       .prepare('UPDATE purchase_orders SET deleted_at=?, deleted_by=?, delete_reason=?, updated_at=? WHERE id=?')

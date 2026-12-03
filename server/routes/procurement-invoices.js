@@ -747,10 +747,12 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
       items,
       bill,
       actions: {
-        canEdit: invoice.status === 'draft' && auth.can(ctx.user, 'invoice.manage'),
+        /* Administrators at level and above may edit or delete any procurement
+           invoice, released or not, irrespective of its original creator. */
+        canEdit: (invoice.status === 'draft' || auth.isAdministratorLevel(ctx.user)) && auth.can(ctx.user, 'invoice.manage'),
         canValidate: invoice.status === 'draft' && auth.can(ctx.user, 'invoice.manage'),
         canCreateBill: invoice.status === 'validated' && !invoice.abmdas_bill_id && auth.can(ctx.user, 'invoice.manage'),
-        canDelete: invoice.status === 'draft' && auth.can(ctx.user, 'invoice.manage'),
+        canDelete: (invoice.status === 'draft' || auth.isAdministratorLevel(ctx.user)) && auth.can(ctx.user, 'invoice.manage'),
         canViewBill: !!invoice.abmdas_bill_id,
       },
     };
@@ -759,7 +761,10 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
   router.put('/api/procurement/invoices/:id', async (ctx) => {
     auth.guard(ctx.user, 'invoice.manage');
     const invoice = getInvoice(ctx, ctx.params.id);
-    if (invoice.status !== 'draft') throw new HttpError(400, 'Only draft procurement invoices can be edited.');
+    /* Administrators at level and above may edit released procurement invoices. */
+    if (invoice.status !== 'draft' && !auth.isAdministratorLevel(ctx.user)) {
+      throw new HttpError(400, 'Only draft procurement invoices can be edited.');
+    }
     const data = invoicePayload(ctx, ctx.body || {}, invoice);
     const now = nowIso();
     transaction(ctx.db, () => {
@@ -794,7 +799,8 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
   router.delete('/api/procurement/invoices/:id', async (ctx) => {
     auth.guard(ctx.user, 'invoice.manage');
     const invoice = getInvoice(ctx, ctx.params.id);
-    if (invoice.status !== 'draft') {
+    /* Administrators at level and above may delete released procurement invoices. */
+    if (invoice.status !== 'draft' && !auth.isAdministratorLevel(ctx.user)) {
       throw new HttpError(400, 'Only draft procurement invoices can be deleted. Cancel validated invoices instead.');
     }
     const now = nowIso();

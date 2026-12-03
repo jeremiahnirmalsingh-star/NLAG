@@ -105,6 +105,17 @@ function guard(user, permission) {
   }
 }
 
+/* Administrator level and above — Super Administrator, Administrator and
+   Administrative Pastor — hold authority over any released document created
+   within the system, irrespective of the original creator. */
+const ADMIN_LEVEL_ROLES = ['super_admin', 'administrator', 'admin_pastor'];
+
+function isAdministratorLevel(user) {
+  if (!user) return false;
+  if (user.role_code === 'super_admin') return true;
+  return ADMIN_LEVEL_ROLES.includes(user.role_code);
+}
+
 /* Roles at administrator level and above see bills from every unit together.
    Everyone else sees only their own unit. */
 const ALL_UNIT_ROLES = ['super_admin', 'administrator', 'admin_pastor', 'accounts_viewer'];
@@ -191,6 +202,7 @@ module.exports = {
   userFromRequest,
   can,
   guard,
+  isAdministratorLevel,
   publicUser,
   permissionsForRole,
   randomToken,

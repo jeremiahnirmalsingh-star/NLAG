@@ -164,7 +164,8 @@ export async function renderDetail(ctx, { id }) {
   const baseTotalAmount = Number(b.baseTotalAmount ?? ((Number(b.netAmount) || 0) - (Number(b.roundOff) || 0))) || 0;
   const roundOff = Number(b.roundOff) || 0;
   const totalWithheld = Math.round((b.retentionWithheld + b.holdWithheld + b.creditNoteAmount) * 100) / 100;
-  const editable = ['draft', 'returned', 'hold'].includes(b.status);
+  const billAdminOverride = ['super_admin', 'administrator', 'admin_pastor'].includes(state.user?.roleCode || '');
+  const editable = ['draft', 'returned', 'hold'].includes(b.status) || billAdminOverride;
   const lastRejected = [...data.stages].reverse().find((s) => s.status === 'rejected');
   const lastReturned = [...data.stages].reverse().find((s) => s.status === 'returned');
   const lastClarify = [...data.stages].reverse().find((s) => s.status === 'clarification');
@@ -434,7 +435,7 @@ export async function renderDetail(ctx, { id }) {
               <dt>Submitted</dt><dd>${b.submittedAt ? fmtDate(b.submittedAt, true) : '\u2014'}</dd>
               <dt>Approved</dt><dd>${b.approvedAt ? fmtDate(b.approvedAt, true) : '\u2014'}</dd>
             </dl>
-            ${b.status === 'draft' && can('bill.delete') ? `<button class="btn btn-danger btn-block mt-12" data-delete>${icon('trash')} Delete draft</button>` : ''}
+            ${(b.status === 'draft' || billAdminOverride) && can('bill.delete') ? `<button class="btn btn-danger btn-block mt-12" data-delete>${icon('trash')} ${b.status === 'draft' ? 'Delete draft' : 'Delete'}</button>` : ''}
           </div>
         </div>
       </div>
