@@ -45,6 +45,9 @@ function invoiceOut(row) {
     taxAmount: round2(row.tax_amount),
     discountPercent: Number(row.discount_percent) || 0,
     discountAmount: round2(row.discount_amount),
+    transportAmount: round2(row.transport_amount),
+    transportGstRate: Number(row.transport_gst_rate) || 0,
+    transportTaxAmount: round2(row.transport_tax_amount),
     baseTotalAmount: round2(round2(row.net_amount) - round2(row.round_off)),
     roundOff: round2(row.round_off),
     netAmount: round2(row.net_amount),
@@ -493,7 +496,16 @@ function directGrnInvoicePayload(ctx, body, existing) {
     discountPercent: body.discountPercent ?? existing?.discount_percent ?? 0,
     discountAmount: body.discountAmount ?? existing?.discount_amount ?? 0,
   }, 'Invoice');
-  const document = tax.calculateDocument(source, { ...headerDiscount, roundOff: body.roundOff ?? existing?.round_off });
+  /* Transportation / freight charges (can be added now or later); applied
+     before round-off. Tax on transport is added separately. */
+  const transportAmount = round2(body.transportAmount ?? existing?.transport_amount ?? 0);
+  const transportGstRate = Number(body.transportGstRate ?? existing?.transport_gst_rate ?? 0) || 0;
+  const transportTaxAmount = body.transportTaxAmount !== undefined && body.transportTaxAmount !== null && body.transportTaxAmount !== ''
+    ? round2(Number(body.transportTaxAmount))
+    : round2((transportAmount * transportGstRate) / 100);
+  const transportCharges = round2(transportAmount + transportTaxAmount);
+
+  const document = tax.calculateDocument(source, { ...headerDiscount, roundOff: body.roundOff ?? existing?.round_off, charges: transportCharges });
   const subtotal = document.subtotal;
   const taxAmount = document.taxAmount;
   const netAmount = document.totalAmount;
@@ -523,6 +535,10 @@ function directGrnInvoicePayload(ctx, body, existing) {
     cgstAmount,
     sgstAmount,
     igstAmount,
+    transportAmount,
+    transportGstRate,
+    transportTaxAmount,
+    transportCharges,
     items: source,
     departmentId: null,
     remarks: body.remarks === undefined ? (existing?.remarks || '') : optionalText(body, 'remarks', 1000),
@@ -594,9 +610,19 @@ function invoicePayload(ctx, body, existing) {
     discountPercent: body.discountPercent ?? existing?.discount_percent ?? 0,
     discountAmount: body.discountAmount ?? invoiceHeaderFlatAmount(existing, items),
   }, 'Invoice');
+  /* Transportation / freight charges (can be added now or later); applied
+     before round-off. Tax on transport is added separately. */
+  const transportAmount = round2(body.transportAmount ?? existing?.transport_amount ?? 0);
+  const transportGstRate = Number(body.transportGstRate ?? existing?.transport_gst_rate ?? 0) || 0;
+  const transportTaxAmount = body.transportTaxAmount !== undefined && body.transportTaxAmount !== null && body.transportTaxAmount !== ''
+    ? round2(Number(body.transportTaxAmount))
+    : round2((transportAmount * transportGstRate) / 100);
+  const transportCharges = round2(transportAmount + transportTaxAmount);
+
   const document = tax.calculateDocument(items, {
     ...headerDiscount,
     roundOff: body.roundOff ?? existing?.round_off,
+    charges: transportCharges,
   });
   const subtotal = document.subtotal;
   const taxAmount = document.taxAmount;
@@ -631,6 +657,10 @@ function invoicePayload(ctx, body, existing) {
     cgstAmount,
     sgstAmount,
     igstAmount,
+    transportAmount,
+    transportGstRate,
+    transportTaxAmount,
+    transportCharges,
     items,
     departmentId: po.department_id,
     remarks: body.remarks === undefined ? (existing?.remarks || '') : optionalText(body, 'remarks', 1000),
@@ -712,7 +742,7 @@ function createLinkedBill(ctx, invoice, body) {
          transport_type, transport_amount, transport_gst_rate, transport_tax_amount,
          particulars, description, budget_head, cost_center, priority, status, current_stage,
          created_by, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'none',0,0,0,?,?,'','','Medium','draft',0,?,?,?)`
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'','','Medium','draft',0,?,?,?)`
     )
     .run(
       billNo, today(), departmentId, categoryId, invoice.vendor_id, invoice.supplier_invoice_no,
@@ -721,6 +751,9 @@ function createLinkedBill(ctx, invoice, body) {
       taxInclusive,
       invoice.net_amount, roundOff, invoice.gst_type, invoice.gst_rate, invoice.cgst_amount,
       invoice.sgst_amount, invoice.igst_amount,
+      /* transportation charges flow through to the linked bill + payable. */
+      round2(invoice.transport_amount || 0) > 0 ? 'transport' : 'none',
+      round2(invoice.transport_amount || 0), round2(invoice.transport_gst_rate || 0), round2(invoice.transport_tax_amount || 0),
       `Procurement invoice ${invoice.invoice_no}${invoice.po_id ? ` against ${invoice.po_no || 'purchase order'}` : ''}`,
       itemNames, ctx.user.id, now, now
     );
@@ -867,15 +900,17 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
              vendor_id, unit_id, department_id, status, subtotal, tax_amount,
              discount_percent, discount_amount, net_amount, round_off,
              gst_type, gst_rate, cgst_amount, sgst_amount, igst_amount, due_date, remarks,
+             transport_amount, transport_gst_rate, transport_tax_amount,
              created_by, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+           VALUES (?,?,?,?,?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         )
         .run(
           invoiceNo, data.supplierInvoiceNo, data.supplierInvoiceDate, data.po.id, data.grnId,
           data.po.vendor_id, data.po.unit_id, data.departmentId,
           data.subtotal, data.taxAmount, data.discountPercent, data.discountAmount, data.netAmount, data.roundOff,
           data.gstType, data.gstRate, data.cgstAmount, data.sgstAmount, data.igstAmount,
-          data.dueDate, data.remarks, ctx.user.id, now, now
+          data.dueDate, data.remarks, data.transportAmount || 0, data.transportGstRate || 0, data.transportTaxAmount || 0,
+          ctx.user.id, now, now
         );
       id = Number(res.lastInsertRowid);
       replaceInvoiceItems(ctx.db, id, data.items, now);
@@ -939,13 +974,14 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
           `UPDATE invoices SET supplier_invoice_no=?, supplier_invoice_date=?, grn_id=?, department_id=?,
              subtotal=?, tax_amount=?, discount_percent=?, discount_amount=?, net_amount=?, round_off=?,
              gst_type=?, gst_rate=?, cgst_amount=?, sgst_amount=?, igst_amount=?,
-             due_date=?, remarks=?, updated_at=? WHERE id=?`
+             due_date=?, remarks=?, transport_amount=?, transport_gst_rate=?, transport_tax_amount=?, updated_at=? WHERE id=?`
         )
         .run(
           data.supplierInvoiceNo, data.supplierInvoiceDate, data.grnId, data.departmentId,
           data.subtotal, data.taxAmount, data.discountPercent, data.discountAmount, data.netAmount, data.roundOff,
           data.gstType, data.gstRate,
           data.cgstAmount, data.sgstAmount, data.igstAmount, data.dueDate, data.remarks,
+          data.transportAmount || 0, data.transportGstRate || 0, data.transportTaxAmount || 0,
           now, invoice.id
         );
       replaceInvoiceItems(ctx.db, invoice.id, data.items, now);

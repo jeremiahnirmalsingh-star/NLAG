@@ -1861,6 +1861,11 @@ function ensureProcurementSchema(db) {
 
   makeGrnPurchaseOrderOptional(db);
   makeStockIssueStandalone(db);
+  /* Procurement invoices: transportation charges can be added now or later. */
+  const invCols = db.prepare('PRAGMA table_info(invoices)').all().map((c) => c.name);
+  if (!invCols.includes('transport_amount')) db.exec('ALTER TABLE invoices ADD COLUMN transport_amount REAL NOT NULL DEFAULT 0');
+  if (!invCols.includes('transport_gst_rate')) db.exec('ALTER TABLE invoices ADD COLUMN transport_gst_rate REAL NOT NULL DEFAULT 0');
+  if (!invCols.includes('transport_tax_amount')) db.exec('ALTER TABLE invoices ADD COLUMN transport_tax_amount REAL NOT NULL DEFAULT 0');
 }
 
 /* Material issues can stand alone (no requisition). Older databases created

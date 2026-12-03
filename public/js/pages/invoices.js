@@ -302,6 +302,9 @@ export async function renderForm(ctx, options = {}) {
                 ${field({ label: 'GST type', name: 'gstType', type: 'select', value: gstValue, options: gstTypes.map((g) => ({ value: g.value, label: GST_LABEL[g.value] || g.label })) })}
                 ${field({ label: 'Header discount %', name: 'discountPercent', type: 'number', value: invoice?.discountPercent ?? 0, attrs: 'min="0" max="100" step="0.01"' })}
                 ${field({ label: 'Header discount amount', name: 'discountAmount', type: 'number', value: invoiceHeaderFlatDiscount(invoice, existingItems), attrs: 'min="0" step="0.01"' })}
+                <div class="field"><label>Transportation charges <span class="hint">freight</span></label><input class="input" type="number" name="transportAmount" min="0" step="0.01" value="${esc(invoice?.transportAmount ?? 0)}" /></div>
+                <div class="field"><label>Transportation tax %</label><input class="input" type="number" name="transportGstRate" min="0" max="100" step="0.01" value="${esc(invoice?.transportGstRate ?? 0)}" /></div>
+                <div class="field"><label>Transportation tax amount</label><input class="input" type="number" name="transportTaxAmount" min="0" step="0.01" value="${esc(invoice?.transportTaxAmount ?? '')}" placeholder="Auto from transportation tax %" /></div>
                 <div class="field span-2" data-po-grn-wrap><label>Goods receipt <span class="hint">Optional</span></label>
                   <select class="select" name="grnId" data-grn>
                     <option value="">\u2014 All posted receipts for this order \u2014</option>
@@ -654,7 +657,12 @@ export async function renderForm(ctx, options = {}) {
       gstType: form.gstType.value,
       discountPercent: Number(form.discountPercent?.value) || 0,
       discountAmount: Number(form.discountAmount?.value) || 0,
-      roundOff: doc.roundOff,
+      /* In direct-GRN mode there are no editable line rows, so let the server
+         recompute round-off from the receipt rather than sending a spurious 0. */
+      roundOff: direct ? undefined : doc.roundOff,
+      transportAmount: Number(form.querySelector('[name="transportAmount"]')?.value) || 0,
+      transportGstRate: Number(form.querySelector('[name="transportGstRate"]')?.value) || 0,
+      transportTaxAmount: form.querySelector('[name="transportTaxAmount"]')?.value === '' ? undefined : (Number(form.querySelector('[name="transportTaxAmount"]')?.value) || 0),
       remarks: form.remarks.value.trim(),
       lines: direct ? [] : linePayload,
       items: direct ? [] : linePayload,
