@@ -2191,6 +2191,7 @@ export async function renderGrnForm(ctx, options = {}) {
   const presetPo = ctx.route.query?.poId ? Number(ctx.route.query.poId) : null;
   const selectedPo = editId ? (po?.id || '') : (presetPo || (purchaseOrders.length === 1 ? purchaseOrders[0].id : ''));
   const grnItemList = meta.items || [];
+  const grnVendorMaster = meta.vendors || [];
   const grnUnitList = meta.units || [];
   const defaultGrnUnitId = defaultUnitId(grnUnitList);
   const stores = (meta.stores || []).filter((s) => !po || Number(s.unitId) === Number(po.unitId));
@@ -2205,6 +2206,7 @@ export async function renderGrnForm(ctx, options = {}) {
       </div>
     </div>
     <div id="grn-alert" class="alert alert-danger hidden"></div>
+    <datalist id="grn-vendor-master">${grnVendorMaster.map((v) => `<option value="${esc(v.name)}">${esc(v.code || '')}</option>`).join('')}</datalist>
     <form id="grn-form" data-saved-round-off="${esc(grn?.roundOff ?? '')}">
       <div class="grid grid-2" style="align-items:start">
         <div class="stack">
@@ -2228,10 +2230,10 @@ export async function renderGrnForm(ctx, options = {}) {
                     </select></div>`}
                 ${editId && !po
                   ? `<div class="field" data-direct-vendor-wrap><label>Vendor Name</label>
-                    <input class="input" name="vendorName" placeholder="Vendor / supplier name for this direct receipt" value="${esc(grn?.vendorName || '')}" />
+                    <input class="input" name="vendorName" list="grn-vendor-master" placeholder="Vendor / supplier name for this direct receipt" value="${esc(grn?.vendorName || '')}" />
                     <div class="hint">Vendor for this direct receipt (no purchase order).</div></div>`
                   : (editId ? '' : `<div class="field" data-direct-vendor-wrap ${selectedPo ? 'hidden' : ''}><label>Vendor Name</label>
-                    <input class="input" name="vendorName" placeholder="Vendor / supplier name for this direct receipt" value="" />
+                    <input class="input" name="vendorName" list="grn-vendor-master" placeholder="Vendor / supplier name for this direct receipt" value="" />
                     <div class="hint">Required for direct receipts without a purchase order.</div></div>`)}
                 <div class="field"><label>Received date</label><input class="input" type="date" name="receivedDate" value="${esc(grn?.receivedDate || meta.today || todayInput())}" /></div>
                 <div class="field"><label>Store</label>

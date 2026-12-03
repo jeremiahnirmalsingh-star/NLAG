@@ -42,6 +42,7 @@ export async function renderFuelCards(ctx) {
   const cards = meta.cards || [];
   const vehicles = meta.vehicles || [];
   const canManage = !!meta.canManage;
+  const parentAccounts = meta.parentAccounts || [];
   const refresh = () => renderFuelCards(ctx);
 
   ctx.view.innerHTML = `
@@ -53,8 +54,36 @@ export async function renderFuelCards(ctx) {
       </div>
     </div>
 
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div><h3>Parent Accounts</h3><div class="sub">BPCL/HPCL parent accounts. Recharges/top-ups are recorded only here; the shared balance is spent through mapped fuel cards.</div></div>
+        ${canManage ? `<button class="btn btn-primary" type="button" data-add-parent>${icon('plus')} Add parent account</button>` : ''}
+      </div>
+      <div style="overflow-x:auto">
+        ${parentAccounts.length
+          ? `<table class="tbl"><thead><tr>
+              <th>Provider</th><th>Parent account</th><th>Account no</th><th>Status</th><th class="num">Cards</th>
+              <th class="num">Recharged</th><th class="num">Fuel paid</th><th class="num">Shared balance</th><th></th>
+            </tr></thead><tbody>
+            ${parentAccounts.map((a) => `<tr>
+              <td><b>${esc(a.provider)}</b></td>
+              <td>${esc(a.name)}</td>
+              <td class="small muted">${esc(a.accountNo || '—')}</td>
+              <td>${statusBadge(a.status)}</td>
+              <td class="num">${a.cardCount}</td>
+              <td class="num">${money(a.totalRecharged)}</td>
+              <td class="num">${money(a.totalSpent)}</td>
+              <td class="num"><b class="${a.balance < 0 ? 'text-danger' : ''}">${money(a.balance)}</b></td>
+              <td><button class="btn btn-sm" type="button" data-parent-view="${a.id}">View</button>
+                ${canManage && a.status === 'active' ? `<button class="btn btn-sm btn-primary" type="button" data-parent-recharge="${a.id}">Recharge</button>` : ''}</td>
+            </tr>`).join('')}
+            </tbody></table>`
+          : '<div class="empty">No parent accounts yet. Click "Add parent account" to create a BPCL/HPCL parent account.</div>'}
+      </div>
+    </div>
+
     <div class="card">
-      <div class="card-head"><div><h3>Cards and balances</h3><div class="sub">Balance = total recharges − fuel paid on the card</div></div></div>
+      <div class="card-head"><div><h3>Cards and balances</h3><div class="sub">Fuel payments are processed exclusively through assigned fuel cards; balance is shared at the parent account</div></div></div>
       <div style="overflow-x:auto">
         ${cards.length
           ? `<table class="tbl"><thead><tr>
@@ -71,8 +100,7 @@ export async function renderFuelCards(ctx) {
               <td class="num">${money(c.totalRecharged)}</td>
               <td class="num">${money(c.totalSpent)}</td>
               <td class="num"><b class="${c.balance < 0 || (c.minBalance > 0 && c.balance <= c.minBalance) ? 'text-danger' : ''}">${money(c.balance)}</b></td>
-              <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button>
-                ${canManage && c.status === 'active' ? `<button class="btn btn-sm" type="button" data-card-recharge="${c.id}">Recharge</button>` : ''}</td>
+              <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button></td>
             </tr>`).join('')}
             </tbody></table>`
           : '<div class="empty">No fuel cards yet. Click "Add card" to register a BPCL or HPCL card.</div>'}
@@ -138,6 +166,10 @@ export async function renderFuelCards(ctx) {
           <div class="field"><label>Provider<span class="req">*</span></label>
             <select class="select" data-f="provider">${(meta.providers || ['BPCL', 'HPCL']).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
           <div class="field"><label>Last 4 digits<span class="req">*</span></label><input class="input" data-f="cardLast4" maxlength="4" inputmode="numeric" /></div>
+          <div class="field"><label>Parent account</label><select class="select" data-f="parentAccountId">
+            <option value="">\u2014 No parent account \u2014</option>
+            ${parentAccounts.filter((a) => a.status === 'active').map((a) => `<option value="${a.id}">${esc(a.provider)} \u00b7 ${esc(a.name)}</option>`).join('')}
+          </select></div>
           <div class="field"><label>Minimum balance for reminder (₹)</label><input class="input" type="number" min="0" step="0.01" data-f="minBalance" placeholder="0" /></div>
           <div class="field span-2"><label>Card holder</label><input class="input" data-f="holder" placeholder="e.g. Transport Manager" /></div>
           <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
@@ -229,6 +261,84 @@ export async function renderFuelCards(ctx) {
 
   ctx.view.querySelectorAll('[data-card-recharge]').forEach((btn) => {
     btn.addEventListener('click', () => openRecharge(btn.dataset.cardRecharge));
+  });
+
+  ctx.view.querySelector('[data-add-parent]')?.addEventListener('click', () => {
+    modal({
+      title: 'Add parent account',
+      subtitle: 'BPCL/HPCL parent account; map fuel cards to it',
+      body: `<div class="form-grid">
+          <div class="field"><label>Provider<span class="req">*</span></label>
+            <select class="select" data-f="provider">${(meta.providers || ['BPCL', 'HPCL']).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select></div>
+          <div class="field"><label>Parent account name<span class="req">*</span></label><input class="input" data-f="name" placeholder="e.g. NLAGC Transport BPCL" /></div>
+          <div class="field span-2"><label>Account number</label><input class="input" data-f="accountNo" /></div>
+          <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
+        </div>`,
+      footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Add parent account</button>',
+      onMount(el, close) {
+        el.querySelector('[data-save]').addEventListener('click', async () => {
+          const body = {};
+          el.querySelectorAll('[data-f]').forEach((i) => { body[i.dataset.f] = i.value.trim(); });
+          try {
+            await api.post('/api/fleet/fuel-parent-accounts', body);
+            close(); toast('Parent account added.'); refresh();
+          } catch (err) { toast(err.message || 'Could not add the parent account.', 'error'); }
+        });
+      },
+    });
+  });
+
+  const openParentRecharge = (parentId) => {
+    modal({
+      title: 'Record recharge (parent account)',
+      subtitle: 'Money loaded at the parent account; shared across mapped cards',
+      body: `<div class="form-grid">
+          <div class="field"><label>Date<span class="req">*</span></label><input class="input" type="date" data-f="date" value="${today()}" /></div>
+          <div class="field"><label>Amount (₹)<span class="req">*</span></label><input class="input" type="number" min="0.01" step="0.01" data-f="amount" /></div>
+          <div class="field"><label>Reference / receipt no</label><input class="input" data-f="reference" /></div>
+          <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
+        </div>`,
+      footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Save recharge</button>',
+      onMount(el, close) {
+        el.querySelector('[data-save]').addEventListener('click', async () => {
+          const get = (k) => el.querySelector(`[data-f="${k}"]`).value.trim();
+          try {
+            await api.post(`/api/fleet/fuel-parent-accounts/${parentId}/recharges`, {
+              date: get('date'), amount: get('amount'), reference: get('reference'), remarks: get('remarks'),
+            });
+            close(); toast('Parent recharge recorded.'); refresh();
+          } catch (err) { toast(err.message || 'Could not save the recharge.', 'error'); }
+        });
+      },
+    });
+  };
+
+  ctx.view.querySelectorAll('[data-parent-recharge]').forEach((btn) => {
+    btn.addEventListener('click', () => openParentRecharge(btn.dataset.parentRecharge));
+  });
+
+  ctx.view.querySelectorAll('[data-parent-view]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const { account, recharges } = await api.get(`/api/fleet/fuel-parent-accounts/${btn.dataset.parentView}`);
+      modal({
+        title: `${account.provider} · ${account.name}`,
+        subtitle: `Shared balance ${money(account.balance)} · recharged ${money(account.totalRecharged)} · fuel paid ${money(account.totalSpent)}`,
+        size: 'lg',
+        body: `<h4>Mapped cards</h4>
+          ${account.cards.length
+            ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Provider</th><th>Card</th><th>Holder</th><th class="num">Fuel paid</th></tr></thead><tbody>
+                ${account.cards.map((c) => `<tr><td><b>${esc(c.provider)}</b></td><td>···${esc(c.cardLast4)}</td><td>${esc(c.holder || '—')}</td><td class="num">${money(c.totalSpent)}</td></tr>`).join('')}
+               </tbody></table></div>`
+            : '<div class="small muted">No cards mapped.</div>'}
+          <h4 style="margin-top:14px">Parent recharges</h4>
+          ${recharges.length
+            ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Date</th><th>Reference</th><th class="num">Amount</th></tr></thead><tbody>
+                ${recharges.map((r) => `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.reference || '—')}</td><td class="num">${money(r.amount)}</td></tr>`).join('')}
+               </tbody></table></div>`
+            : '<div class="small muted">No recharges yet.</div>'}`,
+        footer: '<button class="btn" data-modal-close>Close</button>',
+      });
+    });
   });
 
   ctx.view.querySelectorAll('[data-card-view]').forEach((btn) => {

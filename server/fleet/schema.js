@@ -413,6 +413,23 @@ function ensureFleetSchema(db) {
       created_at  TEXT NOT NULL
     );
 
+    /* Parent Accounts: multiple per provider (BPCL/HPCL); fuel cards are mapped
+       to a parent. Recharges/top-ups are recorded ONLY at the parent account
+       level; the shared parent balance is spent through assigned fuel cards. */
+    CREATE TABLE IF NOT EXISTS fuel_parent_accounts (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider    TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      account_no  TEXT NOT NULL DEFAULT '',
+      status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','closed')),
+      unit_id     INTEGER REFERENCES units(id),
+      remarks     TEXT NOT NULL DEFAULT '',
+      created_by  INTEGER REFERENCES users(id),
+      created_at  TEXT NOT NULL,
+      updated_at  TEXT NOT NULL,
+      deleted_at  TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS fuel_cards (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       provider    TEXT NOT NULL,
@@ -421,6 +438,7 @@ function ensureFleetSchema(db) {
       status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','closed')),
       unit_id     INTEGER REFERENCES units(id),
       remarks     TEXT NOT NULL DEFAULT '',
+      parent_account_id INTEGER REFERENCES fuel_parent_accounts(id),
       created_by  INTEGER REFERENCES users(id),
       created_at  TEXT NOT NULL,
       updated_at  TEXT NOT NULL,
@@ -439,6 +457,19 @@ function ensureFleetSchema(db) {
       deleted_at    TEXT
     );
 
+    /* Recharges/top-ups are recorded ONLY at the parent account level. */
+    CREATE TABLE IF NOT EXISTS fuel_parent_recharges (
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      parent_account_id INTEGER NOT NULL REFERENCES fuel_parent_accounts(id),
+      recharge_date     TEXT NOT NULL,
+      amount            REAL NOT NULL,
+      reference         TEXT NOT NULL DEFAULT '',
+      remarks           TEXT NOT NULL DEFAULT '',
+      created_by        INTEGER REFERENCES users(id),
+      created_at        TEXT NOT NULL,
+      deleted_at        TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_fuel_card_recharges_card ON fuel_card_recharges(card_id, recharge_date);
     CREATE INDEX IF NOT EXISTS idx_fleet_expenses_fuel_card ON fleet_vehicle_expenses(fuel_card_id);
   `);
@@ -447,6 +478,8 @@ function ensureFleetSchema(db) {
   const nowProvider = new Date().toISOString();
   db.prepare('INSERT OR IGNORE INTO fuel_card_providers(name, active, created_at) VALUES (?, 1, ?)').run('BPCL', nowProvider);
   db.prepare('INSERT OR IGNORE INTO fuel_card_providers(name, active, created_at) VALUES (?, 1, ?)').run('HPCL', nowProvider);
+  /* Existing databases created before Parent Accounts. */
+  addColumn('fuel_cards', 'parent_account_id', 'INTEGER REFERENCES fuel_parent_accounts(id)');
 
   /* Audited marker for the shared-master design. INSERT OR IGNORE keeps restarts
      repeat-safe and never overwrites an administrator's settings. */

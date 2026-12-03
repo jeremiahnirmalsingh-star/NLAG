@@ -353,9 +353,11 @@ function fuelCardPayment(db, body, paymentMethod) {
   if (paymentMethod !== 'fuel_card') return null;
   const cardId = Number(raw);
   if (!Number.isInteger(cardId) || cardId <= 0) throw badRequest('Choose the fuel card used for this payment.');
-  const card = db.prepare('SELECT id, status FROM fuel_cards WHERE id = ? AND deleted_at IS NULL').get(cardId);
+  const card = db.prepare('SELECT id, status, parent_account_id FROM fuel_cards WHERE id = ? AND deleted_at IS NULL').get(cardId);
   if (!card) throw badRequest('Choose a valid fuel card.');
   if (card.status !== 'active') throw badRequest('Only active cards can be used.');
+  /* All fuel payments are processed exclusively through an assigned fuel card. */
+  if (!card.parent_account_id) throw badRequest('This fuel card is not assigned to a parent account. Map it before recording fuel payments.');
   return cardId;
 }
 
@@ -375,6 +377,9 @@ function expenseValues(db, body, unitIds = null) {
     throw badRequest('Choose a valid expense category.');
   }
   const amount = decimal(b.amount, 'Amount', { required: true, min: 0.01 });
+  const paymentMethod = PAYMENT_METHODS.includes(text(b.paymentMethod, 20).toLowerCase()) ? text(b.paymentMethod, 20).toLowerCase() : 'cash';
+  /* All fuel payments are processed exclusively through an assigned fuel card. */
+  if (category === 'FUEL' && paymentMethod !== 'fuel_card') throw badRequest('Fuel payments must be processed exclusively through an assigned fuel card.');
   return {
     vehicle_id: vehicleId,
     unit_id: vehicle.unit_id ?? null,
@@ -387,12 +392,8 @@ function expenseValues(db, body, unitIds = null) {
     bill_no: text(b.billNo, 100),
     odometer_km: decimal(b.odometerKm, 'Odometer'),
     remarks: text(b.remarks, 500),
-    payment_method: PAYMENT_METHODS.includes(text(b.paymentMethod, 20).toLowerCase())
-      ? text(b.paymentMethod, 20).toLowerCase()
-      : 'cash',
-    fuel_card_id: fuelCardPayment(db, b, PAYMENT_METHODS.includes(text(b.paymentMethod, 20).toLowerCase())
-      ? text(b.paymentMethod, 20).toLowerCase()
-      : 'cash'),
+    payment_method: paymentMethod,
+    fuel_card_id: fuelCardPayment(db, b, paymentMethod),
   };
 }
 
@@ -2712,6 +2713,7 @@ module.exports = function registerFleetRoutes(router) {
     const spent = db
       .prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM fleet_vehicle_expenses WHERE fuel_card_id = ? AND payment_method = 'fuel_card' AND deleted_at IS NULL")
       .get(row.id).n;
+    const parentBalance = row.parent_account_id ? parentAccountBalance(db, row.parent_account_id) : null;
     return {
       id: row.id,
       provider: row.provider,
@@ -2720,11 +2722,145 @@ module.exports = function registerFleetRoutes(router) {
       status: row.status,
       remarks: row.remarks || '',
       minBalance: round2(Number(row.min_balance) || 0),
+      parentAccountId: row.parent_account_id || null,
+      /* Card-level spend always tracked; available balance is shared at the parent. */
+      cardSpent: round2(Number(spent) || 0),
       totalRecharged: round2(Number(recharged) || 0),
       totalSpent: round2(Number(spent) || 0),
       balance: round2((Number(recharged) || 0) - (Number(spent) || 0)),
+      parentBalance,
+      /* Available shared balance on the parent account (null when unmapped). */
+      availableBalance: parentBalance == null ? round2((Number(recharged) || 0) - (Number(spent) || 0)) : parentBalance,
     };
   }
+
+  /* Parent accounts (BPCL/HPCL). Multiple per provider; fuel cards are mapped. */
+  function parentAccountRow(ctx, id) {
+    const row = ctx.db.prepare('SELECT * FROM fuel_parent_accounts WHERE id = ? AND deleted_at IS NULL').get(id);
+    if (!row || (row.unit_id && !unitVisible(ctx.unitIds, row.unit_id))) {
+      throw new HttpError(404, 'Parent account not found.');
+    }
+    return row;
+  }
+
+  /* Shared parent balance = parent recharges + legacy card recharges on mapped
+     cards − fuel paid on mapped cards. */
+  function parentAccountBalance(db, parentId) {
+    const rechargedParent = db
+      .prepare('SELECT COALESCE(SUM(amount),0) AS n FROM fuel_parent_recharges WHERE parent_account_id = ? AND deleted_at IS NULL')
+      .get(parentId).n;
+    const rechargedCard = db
+      .prepare(`SELECT COALESCE(SUM(r.amount),0) AS n FROM fuel_card_recharges r
+                JOIN fuel_cards c ON c.id = r.card_id
+                WHERE c.parent_account_id = ? AND c.deleted_at IS NULL AND r.deleted_at IS NULL`)
+      .get(parentId).n;
+    const spent = db
+      .prepare(`SELECT COALESCE(SUM(e.amount),0) AS n FROM fleet_vehicle_expenses e
+                JOIN fuel_cards c ON c.id = e.fuel_card_id
+                WHERE c.parent_account_id = ? AND c.deleted_at IS NULL AND e.payment_method = 'fuel_card' AND e.deleted_at IS NULL`)
+      .get(parentId).n;
+    return round2((Number(rechargedParent) || 0) + (Number(rechargedCard) || 0) - (Number(spent) || 0));
+  }
+
+  function parentAccountOut(db, row) {
+    const cards = db
+      .prepare('SELECT * FROM fuel_cards WHERE parent_account_id = ? AND deleted_at IS NULL ORDER BY provider, card_last4')
+      .all(row.id);
+    return {
+      id: row.id,
+      provider: row.provider,
+      name: row.name || '',
+      accountNo: row.account_no || '',
+      status: row.status,
+      remarks: row.remarks || '',
+      unitId: row.unit_id || null,
+      cardCount: cards.length,
+      totalSpent: round2(cards.reduce((sum, c) => sum + Number(db.prepare("SELECT COALESCE(SUM(amount),0) AS n FROM fleet_vehicle_expenses WHERE fuel_card_id=? AND payment_method='fuel_card' AND deleted_at IS NULL").get(c.id).n || 0), 0)),
+      /* Recharges happen ONLY here at the parent account. */
+      totalRecharged: round2(Number(db.prepare('SELECT COALESCE(SUM(amount),0) AS n FROM fuel_parent_recharges WHERE parent_account_id=? AND deleted_at IS NULL').get(row.id).n || 0)),
+      /* Shared available balance spendable through any mapped card. */
+      balance: parentAccountBalance(db, row.id),
+      cards: cards.map((c) => fuelCardOut(db, c)),
+    };
+  }
+
+  router.get('/api/fleet/fuel-parent-accounts', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const rows = ctx.db
+      .prepare(`SELECT * FROM fuel_parent_accounts WHERE deleted_at IS NULL AND (unit_id IS NULL OR ${visibleUnitClause('unit_id', ctx.unitIds)})
+                ORDER BY provider, name`)
+      .all();
+    return { accounts: rows.map((row) => parentAccountOut(ctx.db, row)), providers: activeProviders(ctx.db), canManage: canManageFleet(ctx.db, ctx.user) };
+  });
+
+  router.post('/api/fleet/fuel-parent-accounts', async (ctx) => {
+    requireFleetManager(ctx);
+    const b = ctx.body || {};
+    const provider = text(b.provider, 100).toUpperCase();
+    if (!activeProviders(ctx.db).map((p) => p.toUpperCase()).includes(provider)) throw badRequest('Choose a known provider.');
+    const name = text(b.name, 200);
+    if (!name) throw badRequest('Parent account name is required.');
+    const now = nowIso();
+    const result = ctx.db
+      .prepare(`INSERT INTO fuel_parent_accounts(provider, name, account_no, status, unit_id, remarks, created_by, created_at, updated_at)
+                VALUES (?,?,?,'active',?,?,?,?,?)`)
+      .run(provider, name, text(b.accountNo, 100), ctx.unitIds[0] ?? null, text(b.remarks, 500), ctx.user.id, now, now);
+    const id = Number(result.lastInsertRowid);
+    audit(ctx, 'CREATE', 'fuel_parent_account', id, null, { provider, name });
+    return { id, account: parentAccountOut(ctx.db, parentAccountRow(ctx, id)) };
+  });
+
+  router.put('/api/fleet/fuel-parent-accounts/:id', async (ctx) => {
+    requireFleetManager(ctx);
+    const existing = parentAccountRow(ctx, Number(ctx.params.id));
+    const b = ctx.body || {};
+    const status = b.status === undefined ? existing.status : text(b.status, 20).toLowerCase();
+    if (!['active', 'blocked', 'closed'].includes(status)) throw badRequest('Choose a valid account status.');
+    const provider = b.provider === undefined ? existing.provider : text(b.provider, 100).toUpperCase();
+    if (!activeProviders(ctx.db).map((p) => p.toUpperCase()).includes(provider)) throw badRequest('Choose a known provider.');
+    ctx.db
+      .prepare('UPDATE fuel_parent_accounts SET provider=?, name=?, account_no=?, status=?, remarks=?, updated_at=? WHERE id=?')
+      .run(
+        provider,
+        b.name === undefined ? existing.name : text(b.name, 200),
+        b.accountNo === undefined ? existing.account_no : text(b.accountNo, 100),
+        status,
+        b.remarks === undefined ? existing.remarks : text(b.remarks, 500),
+        nowIso(), existing.id
+      );
+    audit(ctx, 'UPDATE', 'fuel_parent_account', existing.id, { status: existing.status }, { status });
+    return { ok: true, account: parentAccountOut(ctx.db, parentAccountRow(ctx, existing.id)) };
+  });
+
+  router.get('/api/fleet/fuel-parent-accounts/:id', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const row = parentAccountRow(ctx, Number(ctx.params.id));
+    const recharges = ctx.db
+      .prepare('SELECT * FROM fuel_parent_recharges WHERE parent_account_id = ? AND deleted_at IS NULL ORDER BY recharge_date DESC, id DESC')
+      .all(row.id)
+      .map((r) => ({ id: r.id, date: r.recharge_date, amount: round2(Number(r.amount)), reference: r.reference || '', remarks: r.remarks || '' }));
+    return { account: parentAccountOut(ctx.db, row), recharges };
+  });
+
+  /* Recharges / top-ups are recorded ONLY at the parent account level. */
+  router.post('/api/fleet/fuel-parent-accounts/:id/recharges', async (ctx) => {
+    requireFleetManager(ctx);
+    const account = parentAccountRow(ctx, Number(ctx.params.id));
+    if (account.status !== 'active') throw badRequest('Only active parent accounts can be recharged.');
+    const b = ctx.body || {};
+    const date = text(b.date, 10);
+    if (!isDate(date)) throw badRequest('Recharge date is required (YYYY-MM-DD).');
+    const amount = decimal(b.amount, 'Amount', { required: true, min: 0.01 });
+    const now = nowIso();
+    const result = ctx.db
+      .prepare(`INSERT INTO fuel_parent_recharges(parent_account_id, recharge_date, amount, reference, remarks, created_by, created_at)
+                VALUES (?,?,?,?,?,?,?)`)
+      .run(account.id, date, amount, text(b.reference, 100), text(b.remarks, 500), ctx.user.id, now);
+    const id = Number(result.lastInsertRowid);
+    audit(ctx, 'CREATE', 'fuel_parent_recharge', id, null, { parentAccountId: account.id, date, amount });
+    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
+    return { id, account: parentAccountOut(ctx.db, account) };
+  });
 
   function fuelFillOut(db, row) {
     const vehicle = row.vehicle_id ? db.prepare('SELECT reg_no FROM fleet_vehicles WHERE id = ?').get(row.vehicle_id) : null;
@@ -2748,6 +2884,12 @@ module.exports = function registerFleetRoutes(router) {
       providers: activeProviders(ctx.db),
       vehicles: masterRows(ctx.db, 'vehicles', ctx.unitIds),
       canManage: canManageFleet(ctx.db, ctx.user),
+      /* Parent accounts for mapping fuel cards + shared balance. */
+      parentAccounts: ctx.db
+        .prepare(`SELECT * FROM fuel_parent_accounts WHERE deleted_at IS NULL AND (unit_id IS NULL OR ${visibleUnitClause('unit_id', ctx.unitIds)})
+                  ORDER BY provider, name`)
+        .all()
+        .map((row) => parentAccountOut(ctx.db, row)),
     };
   });
 
@@ -2764,12 +2906,20 @@ module.exports = function registerFleetRoutes(router) {
       providerId = ctx.db.prepare('SELECT id FROM fuel_card_providers WHERE UPPER(name) = ?').get(provider)?.id ?? null;
     } catch { providerId = null; }
     const minBalance = Number(b.minBalance) > 0 ? round2(Number(b.minBalance)) : 0;
+    /* Map this card to a parent account (validate it exists + provider matches). */
+    let parentAccountId = null;
+    if (b.parentAccountId !== undefined && b.parentAccountId !== null && b.parentAccountId !== '') {
+      const pa = ctx.db.prepare('SELECT * FROM fuel_parent_accounts WHERE id = ? AND deleted_at IS NULL').get(Number(b.parentAccountId));
+      if (!pa) throw badRequest('Parent account was not found.');
+      if (String(pa.provider).toUpperCase() !== provider) throw badRequest('Parent account provider does not match the card provider.');
+      parentAccountId = pa.id;
+    }
     const result = ctx.db
       .prepare(
-        `INSERT INTO fuel_cards(provider, provider_id, min_balance, card_last4, holder, status, unit_id, remarks, created_by, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO fuel_cards(provider, provider_id, min_balance, card_last4, holder, status, unit_id, remarks, parent_account_id, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
       )
-      .run(provider, providerId, minBalance, last4, text(b.holder, 200), 'active', ctx.unitIds[0] ?? null, text(b.remarks, 500), ctx.user.id, now, now);
+      .run(provider, providerId, minBalance, last4, text(b.holder, 200), 'active', ctx.unitIds[0] ?? null, text(b.remarks, 500), parentAccountId, ctx.user.id, now, now);
     const id = Number(result.lastInsertRowid);
     audit(ctx, 'CREATE', 'fuel_card', id, null, { provider, cardLast4: last4 });
     return { id, card: fuelCardOut(ctx.db, fuelCardRow(ctx, id)) };
@@ -2784,13 +2934,26 @@ module.exports = function registerFleetRoutes(router) {
     const minBalance = b.minBalance === undefined
       ? round2(Number(existing.min_balance) || 0)
       : (Number(b.minBalance) > 0 ? round2(Number(b.minBalance)) : 0);
+    /* Map this card to a parent account (validate it exists + provider matches). */
+    let parentAccountId = existing.parent_account_id || null;
+    if (b.parentAccountId !== undefined) {
+      if (b.parentAccountId === null || b.parentAccountId === '') {
+        parentAccountId = null;
+      } else {
+        const pa = ctx.db.prepare('SELECT * FROM fuel_parent_accounts WHERE id = ? AND deleted_at IS NULL').get(Number(b.parentAccountId));
+        if (!pa) throw badRequest('Parent account was not found.');
+        if (String(pa.provider).toUpperCase() !== String(existing.provider).toUpperCase()) throw badRequest('Parent account provider does not match the card provider.');
+        parentAccountId = pa.id;
+      }
+    }
     ctx.db
-      .prepare('UPDATE fuel_cards SET status = ?, holder = ?, remarks = ?, min_balance = ?, updated_at = ? WHERE id = ?')
+      .prepare('UPDATE fuel_cards SET status = ?, holder = ?, remarks = ?, min_balance = ?, parent_account_id = ?, updated_at = ? WHERE id = ?')
       .run(
         status,
         b.holder === undefined ? existing.holder : text(b.holder, 200),
         b.remarks === undefined ? existing.remarks : text(b.remarks, 500),
         minBalance,
+        parentAccountId,
         nowIso(),
         existing.id
       );
@@ -2819,30 +2982,18 @@ module.exports = function registerFleetRoutes(router) {
   });
 
   router.post('/api/fleet/fuel-cards/:id/recharges', async (ctx) => {
-    requireFleetManager(ctx);
-    const card = fuelCardRow(ctx, Number(ctx.params.id));
-    if (card.status !== 'active') throw badRequest('Only active cards can be recharged.');
-    const b = ctx.body || {};
-    const date = text(b.date, 10);
-    if (!isDate(date)) throw badRequest('Recharge date is required (YYYY-MM-DD).');
-    const amount = decimal(b.amount, 'Amount', { required: true, min: 0.01 });
-    const now = nowIso();
-    const result = ctx.db
-      .prepare(
-        `INSERT INTO fuel_card_recharges(card_id, recharge_date, amount, reference, remarks, created_by, created_at)
-         VALUES (?,?,?,?,?,?,?)`
-      )
-      .run(card.id, date, amount, text(b.reference, 100), text(b.remarks, 500), ctx.user.id, now);
-    const id = Number(result.lastInsertRowid);
-    audit(ctx, 'CREATE', 'fuel_card_recharge', id, null, { cardId: card.id, date, amount });
-    try { fuelCardBalanceAlerts(ctx.db); } catch { /* alerts must never block saving */ }
-    return { id, card: fuelCardOut(ctx.db, card) };
+    /* Fuel balance recharges/top-ups are recorded ONLY at the parent account
+       level. Map this card to a parent account and recharge there. */
+    throw badRequest('Recharges are recorded at the parent account level, not on individual fuel cards. Use POST /api/fleet/fuel-parent-accounts/:id/recharges.');
   });
 
   router.post('/api/fleet/fuel-cards/:id/fills', async (ctx) => {
     requireFleetManager(ctx);
     const card = fuelCardRow(ctx, Number(ctx.params.id));
     if (card.status !== 'active') throw badRequest('Only active cards can be used for fuel.');
+    /* All fuel payments are processed exclusively through an assigned fuel
+       card that is mapped to a parent account. */
+    if (!card.parent_account_id) throw badRequest('This fuel card is not assigned to a parent account. Map it before recording fuel payments.');
     const b = ctx.body || {};
     const quantity = decimal(b.quantity, 'Litres', { required: true, min: 0.01 });
     const rate = decimal(b.rate, 'Rate', { required: true, min: 0.01 });

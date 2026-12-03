@@ -752,10 +752,15 @@ function grnLineAmounts(poLine, quantity) {
 }
 
 function matchVendorId(db, name) {
+  return matchVendor(db, name)?.id ?? null;
+}
+
+/* Map a typed vendor name onto an existing vendor master record. */
+function matchVendor(db, name) {
   const trimmed = String(name || '').trim();
   if (!trimmed) return null;
-  const row = db.prepare('SELECT id FROM vendors WHERE name = ? COLLATE NOCASE').get(trimmed);
-  return row ? Number(row.id) : null;
+  const row = db.prepare('SELECT id, name FROM vendors WHERE name = ? COLLATE NOCASE').get(trimmed);
+  return row ? { id: Number(row.id), name: row.name } : null;
 }
 
 /* Record a goods receipt that is not tied to any purchase order. The caller
@@ -869,7 +874,8 @@ function createDirectGrn(ctx, body) {
       grnNo, Number(unitId), storeId, receivedDate, ctx.user.id,
       optionalText(body, 'challanNo', 100), optionalDate(body, 'challanDate'),
       optionalText(body, 'vehicleNo', 100), optionalText(body, 'remarks', 1000),
-      optionalText(body, 'vendorName', 200) || null,
+      /* Map the typed vendor name onto an existing vendor master record. */
+      matchVendor(ctx.db, optionalText(body, 'vendorName', 200))?.name || optionalText(body, 'vendorName', 200) || null,
       optionalId(body, 'vendorId') || matchVendorId(ctx.db, optionalText(body, 'vendorName', 200)),
       headerDiscount.discountPercent, headerDiscount.flatDiscountAmount, headerDiscount.discountAmount,
       grnAmounts.roundOff, 1, ctx.user.id, now, now
@@ -2004,6 +2010,11 @@ module.exports = function registerProcurementOrderRoutes(router) {
           standardCost: Number(row.standard_cost) || 0,
           uomCode: row.uom_code || '',
         })),
+      /* Existing vendor master records to map direct-GRN vendor names onto. */
+      vendors: ctx.db
+        .prepare(`SELECT id, code, name FROM vendors WHERE status = 'Active' ORDER BY name COLLATE NOCASE`)
+        .all()
+        .map((row) => ({ id: row.id, code: row.code || '', name: row.name })),
     };
   });
 
@@ -2276,9 +2287,11 @@ module.exports = function registerProcurementOrderRoutes(router) {
     const body = ctx.body || {};
     const isDirect = !grn.po_id;
 
-    /* Vendor capture for direct (no-PO) receipts. */
-    const vendorName = body.vendorName === undefined ? (grn.vendor_name || null) : (optionalText(body, 'vendorName', 200) || null);
-    const vendorId = optionalId(body, 'vendorId') || matchVendorId(ctx.db, vendorName) || null;
+    /* Vendor capture for direct (no-PO) receipts; map the name onto the vendor master. */
+    const vendorNameRaw = body.vendorName === undefined ? (grn.vendor_name || null) : (optionalText(body, 'vendorName', 200) || null);
+    const vendorMatch = matchVendor(ctx.db, vendorNameRaw);
+    const vendorName = vendorMatch ? vendorMatch.name : vendorNameRaw;
+    const vendorId = optionalId(body, 'vendorId') || vendorMatch?.id || null;
 
     /* Non-draft goods receipts: only vendor name can be corrected, and only on
        direct (no-PO) receipts. Posted PO receipts remain uneditable. */
