@@ -1951,7 +1951,8 @@ module.exports = function registerFleetRoutes(router) {
     const unitId = selectedUnitId(ctx, b.unitId ?? vehicle.unit_id);
 
     const startAt = `${journeyDate}T${startTime || '00:00'}`;
-    const endTime = timeField(b.endTime, 'End time');
+    const endTimeRaw = text(b.endTime, 5);
+    const endTime = endTimeRaw ? timeField(endTimeRaw, 'End time') : '';
     const endDate = dateField(b.endDate ?? journeyDate, 'End date');
     const endAt = `${endDate}T${endTime || startTime || '00:00'}`;
     const start = new Date(startAt);
@@ -2010,14 +2011,42 @@ module.exports = function registerFleetRoutes(router) {
       journeyDate, startTime, startKm, endKm,
       openingOdometerAuto: auto, openingOdometerOverridden: overridden, openingOdometerOverrideReason: overrideReason,
     });
+    /* Create and close the trip on the same form (Transport Manager, not the
+       driver): record closing odometer + remarks; trip goes straight to
+       COMPLETED with closure + verification logged by the same actor. */
+    const closeTrip = b.closeTrip === true || b.closeTrip === '1' || b.recordClosed === true || b.completeTrip === true || b.completeTrip === '1';
+    const closureRemarks = text(b.closureRemarks ?? b.closingRemarks, 1000);
+    if (closeTrip) {
+      if (endKm == null) throw badRequest('A closing odometer reading is required to close the trip.');
+      ctx.db
+        .prepare(
+          `UPDATE fleet_trips
+              SET status = 'COMPLETED', started_at = ?, started_by = ?, checklist_complete = 1,
+                  closed_at = ?, closed_by = ?, closure_remarks = ?, end_km = ?,
+                  verified_at = ?, verified_by = ?, verification_remarks = ?, completed_at = ?, updated_at = ?
+            WHERE id = ?`
+        )
+        .run(now, ctx.user.id, now, ctx.user.id, closureRemarks, endKm, now, ctx.user.id, closureRemarks, now, now, id);
+      ctx.db
+        .prepare("UPDATE fleet_vehicles SET odometer_km = ?, updated_at = ? WHERE id = ? AND (odometer_km IS NULL OR odometer_km < ?)")
+        .run(endKm, now, vehicleId, endKm);
+      ctx.db
+        .prepare(`INSERT INTO fleet_trip_updates(trip_id, update_type, location_name, remarks, created_by, created_at)
+                  VALUES (?, 'CLOSURE', ?, ?, ?, ?)`)
+        .run(id, destination, `Trip closed at ${endKm} km.${closureRemarks ? ` ${closureRemarks}` : ''}`, ctx.user.id, now);
+    }
+
     /* Odometer override is separately audited for reference + verification. */
     if (overridden) {
       audit(ctx, 'UPDATE', 'fleet_trip_odometer', id, { autoOpeningKm: auto }, { openingKm: startKm, reason: overrideReason, overriddenBy: ctx.user.id });
     }
+    if (closeTrip) {
+      audit(ctx, 'UPDATE', 'fleet_booking', id, { status: 'ASSIGNED' }, { status: 'COMPLETED', endKm, closureRemarks, closedBy: ctx.user.id, verifiedBy: ctx.user.id });
+    }
 
     const driverIds = driverUserIds(ctx.db, driverId);
     notify(driverIds, `${bookingNo} assigned to you`, `Direct trip assigned. Vehicle ${vehicle.reg_no}. Destination ${destination || '—'}. Reporting ${startAt}.`, link);
-    return { id, bookingNo, status: 'ASSIGNED', startKm, autoOpeningKm: auto, openingOdometerOverridden: overridden, endKm };
+    return { id, bookingNo, status: closeTrip ? 'COMPLETED' : 'ASSIGNED', startKm, autoOpeningKm: auto, openingOdometerOverridden: overridden, endKm, closed: closeTrip };
   });
 
   router.post('/api/fleet/trips/:id/start', async (ctx) => {

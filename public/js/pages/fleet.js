@@ -106,7 +106,11 @@ function openDirectTrip(ctx, meta) {
         <div class="field"><label>Opening odometer (km)</label>
           <input class="input" type="number" min="0" step="0.1" data-f="startKm" data-opening placeholder="Auto from last completed trip" />
           <div class="small muted" data-opening-hint>Auto-populated from closing km of the vehicle's most recent completed trip.</div></div>
-        <div class="field"><label>Closing odometer (km)</label><input class="input" type="number" min="0" step="0.1" data-f="endKm" /></div>
+        <div class="field"><label>Closing odometer (km)</label><input class="input" type="number" min="0" step="0.1" data-f="endKm" data-closing /></div>
+        <div class="field span-2"><label class="row" style="gap:8px;align-items:center">
+            <input type="checkbox" data-close-trip /> Create and close the trip on this form (Transport Manager, not driver)
+          </label></div>
+        <div class="field span-2" data-close-reason hidden><label>Closing remarks</label><input class="input" data-f="closureRemarks" placeholder="Closing remarks / verification note" /></div>
         <div class="field span-2" data-reason-wrap hidden><label>Reason for modifying opening odometer<span class="req">*</span></label>
           <input class="input" data-f="startKmOverrideReason" placeholder="Reason for modifying the automatically fetched opening reading" /></div>
         <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
@@ -151,13 +155,23 @@ function openDirectTrip(ctx, meta) {
         if (!body.destination) { toast('Destination is required.', 'error'); return; }
         const modified = autoKm != null && body.startKm != null && Number(body.startKm) !== Number(autoKm);
         if (modified && !body.startKmOverrideReason) { toast('Reason is required to modify the opening odometer reading.', 'error'); return; }
+        /* Create and close the trip on the same form. */
+        const closeTrip = el.querySelector('[data-close-trip]')?.checked;
+        if (closeTrip) {
+          if (body.endKm == null) { toast('A closing odometer reading is required to close the trip.', 'error'); return; }
+          body.closeTrip = true;
+        }
         try {
           const res = await api.post('/api/fleet/trips', body);
           close();
-          toast(`Direct trip ${res.bookingNo} created.`);
+          toast(res.closed ? `Direct trip ${res.bookingNo} created and closed.` : `Direct trip ${res.bookingNo} created.`);
           ctx.view.querySelector('[data-direct-trip]')?.focus();
           window.location.hash = `#/fleet/bookings/${res.id}`;
         } catch (err) { toast(err.message || 'Could not create the trip.', 'error'); }
+      });
+      const closeTripCheck = el.querySelector('[data-close-trip]');
+      closeTripCheck?.addEventListener('change', () => {
+        el.querySelector('[data-close-reason]')?.toggleAttribute('hidden', !closeTripCheck.checked);
       });
     },
   });
