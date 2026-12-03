@@ -40,6 +40,7 @@ if ('serviceWorker' in navigator) {
   });
 }
 import * as stocksPage from './pages/stocks.js';
+import * as materialIssuePage from './pages/material-issue.js';
 import * as orgPage from './pages/org.js';
 import * as employeesPage from './pages/employees.js';
 import * as storesPage from './pages/stores.js';
@@ -103,6 +104,7 @@ const NAV = [
       { path: '/invoices', label: 'Procurement Invoices', icon: 'file', permission: 'invoice.view' },
       { path: '/assets', label: 'Assets', icon: 'layers', permission: 'asset.view' },
       { path: '/stocks', label: 'Stock Register', icon: 'database', permission: 'stock.view' },
+      { path: '/material-issue', label: 'Material Issue', icon: 'send', permission: 'stock.manage' },
       { path: '/items', label: 'Items', icon: 'layers', permission: 'item.view' },
       { path: '/asset-classes', label: 'Asset Classes', icon: 'layers', permission: 'item.view' },
       { path: '/alerts', label: 'Alerts', icon: 'bell', permission: 'item.view' },
@@ -843,6 +845,10 @@ async function routePage(route, ctx) {
   if (p[0] === 'stocks') {
     if (!guard('stock.view')) return;
     return stocksPage.render(ctx);
+  }
+  if (p[0] === 'material-issue') {
+    if (!guard('stock.manage')) return;
+    return materialIssuePage.render(ctx);
   }
   if (p[0] === 'items') {
     if (!guard('item.view')) return;

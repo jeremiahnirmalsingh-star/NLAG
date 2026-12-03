@@ -46,6 +46,7 @@ function unitAllowed(ctx, record) {
 }
 
 function assertUnitAccess(ctx, record) {
+  if (auth.isAdministratorLevel(ctx.user)) return;
   if (!unitAllowed(ctx, record)) throw new HttpError(404, 'Imprest not found.');
 }
 
@@ -244,7 +245,7 @@ module.exports = function registerImprestRoutes(router) {
     if (!imp) throw new HttpError(404, 'Imprest not found.');
     assertUnitAccess(ctx, imp);
     if (imp.status !== 'draft' && imp.status !== 'returned') throw new HttpError(400, 'Only draft or returned imprests can be submitted.');
-    if (imp.user_id !== ctx.user.id && !auth.can(ctx.user, 'advance.edit')) {
+    if (imp.user_id !== ctx.user.id && !auth.can(ctx.user, 'advance.edit') && !auth.isAdministratorLevel(ctx.user)) {
       throw new HttpError(403, 'You can only submit your own imprest requests.');
     }
     ensureFallbackChain(ctx.db);
@@ -267,7 +268,8 @@ module.exports = function registerImprestRoutes(router) {
 
   // Approve imprest
   router.post('/api/imprests/:id/approve', async (ctx) => {
-    auth.guard(ctx.user, 'bill.approve');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'bill.approve');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
@@ -275,7 +277,7 @@ module.exports = function registerImprestRoutes(router) {
     if (imp.status !== 'pending') throw new HttpError(400, 'Only pending imprests can be approved.');
     const stage = activeStageFor(ctx.db, 'imprest_stages', 'imprest_id', id);
     if (!stage) throw new HttpError(400, 'No pending approval stage.');
-    if (!canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
+    if (!admin && !canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
     const now = nowIso();
     const body = ctx.body || {};
     const signature = body.signatureImage || ctx.user.signature_image || null;
@@ -302,7 +304,8 @@ module.exports = function registerImprestRoutes(router) {
 
   // Reject imprest
   router.post('/api/imprests/:id/reject', async (ctx) => {
-    auth.guard(ctx.user, 'bill.reject');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'bill.reject');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
@@ -310,7 +313,7 @@ module.exports = function registerImprestRoutes(router) {
     if (imp.status !== 'pending') throw new HttpError(400, 'Only pending imprests can be rejected.');
     const stage = activeStageFor(ctx.db, 'imprest_stages', 'imprest_id', id);
     if (!stage) throw new HttpError(400, 'No pending approval stage.');
-    if (!canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
+    if (!admin && !canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
     const body = ctx.body || {};
     const now = nowIso();
     const signature = body.signatureImage || ctx.user.signature_image || null;
@@ -325,7 +328,8 @@ module.exports = function registerImprestRoutes(router) {
 
   // Return imprest to the requester for correction
   router.post('/api/imprests/:id/return', async (ctx) => {
-    auth.guard(ctx.user, 'bill.return');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'bill.return');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
@@ -333,7 +337,7 @@ module.exports = function registerImprestRoutes(router) {
     if (imp.status !== 'pending') throw new HttpError(400, 'Only pending imprests can be returned.');
     const stage = activeStageFor(ctx.db, 'imprest_stages', 'imprest_id', id);
     if (!stage) throw new HttpError(400, 'No pending approval stage.');
-    if (!canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
+    if (!admin && !canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for this stage.');
     const body = ctx.body || {};
     const now = nowIso();
     const signature = body.signatureImage || ctx.user.signature_image || null;
@@ -348,7 +352,8 @@ module.exports = function registerImprestRoutes(router) {
 
   // Issue imprest (after approval)
   router.post('/api/imprests/:id/issue', async (ctx) => {
-    auth.guard(ctx.user, 'bill.approve');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'bill.approve');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
@@ -375,7 +380,8 @@ module.exports = function registerImprestRoutes(router) {
 
   // Settle imprest against bills
   router.post('/api/imprests/:id/settle', async (ctx) => {
-    auth.guard(ctx.user, 'bill.approve');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'bill.approve');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
@@ -419,13 +425,14 @@ module.exports = function registerImprestRoutes(router) {
 
   // Edit imprest (draft or returned)
   router.put('/api/imprests/:id', async (ctx) => {
-    auth.guard(ctx.user, 'advance.edit');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'advance.edit');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
     assertUnitAccess(ctx, imp);
-    if (imp.status !== 'draft' && imp.status !== 'returned') throw new HttpError(400, 'Only draft or returned imprests can be edited.');
-    if (imp.user_id !== ctx.user.id && imp.created_by !== ctx.user.id && !auth.can(ctx.user, 'advance.edit')) {
+    if (!admin && imp.status !== 'draft' && imp.status !== 'returned') throw new HttpError(400, 'Only draft or returned imprests can be edited.');
+    if (!admin && imp.user_id !== ctx.user.id && imp.created_by !== ctx.user.id && !auth.can(ctx.user, 'advance.edit')) {
       throw new HttpError(403, 'You can only edit your own imprest requests.');
     }
     const body = ctx.body || {};
@@ -445,22 +452,23 @@ module.exports = function registerImprestRoutes(router) {
       now,
       id
     );
-    audit(ctx, 'UPDATE', 'imprest', id, null, body);
+    audit(ctx, 'UPDATE', 'imprest', id, null, { ...body, ...(admin ? { adminOverride: true } : {}) });
     return { id };
   });
 
   // Delete an imprest that never left the approval stage
   router.delete('/api/imprests/:id', async (ctx) => {
-    auth.guard(ctx.user, 'advance.edit');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'advance.edit');
     const id = Number(ctx.params.id);
     const imp = ctx.db.prepare('SELECT * FROM imprests WHERE id = ?').get(id);
     if (!imp) throw new HttpError(404, 'Imprest not found.');
     assertUnitAccess(ctx, imp);
-    if (!['draft', 'returned', 'rejected'].includes(imp.status)) {
+    if (!admin && !['draft', 'returned', 'rejected'].includes(imp.status)) {
       throw new HttpError(400, 'Only imprests that have not been approved can be deleted.');
     }
     ctx.db.prepare('DELETE FROM imprests WHERE id = ?').run(id);
-    audit(ctx, 'DELETE', 'imprest', id, { imprestNo: imp.imprest_no, amount: imp.amount_issued });
+    audit(ctx, 'DELETE', 'imprest', id, { imprestNo: imp.imprest_no, amount: imp.amount_issued }, { ...(admin ? { adminOverride: true } : {}) });
     return { ok: true };
   });
 };

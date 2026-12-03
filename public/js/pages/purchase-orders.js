@@ -2225,6 +2225,9 @@ export async function renderGrnForm(ctx, options = {}) {
                     <select class="select" name="unitId" data-direct-unit>
                       ${grnUnitList.map((u) => `<option value="${u.id}" ${String(u.id) === String(defaultGrnUnitId) ? 'selected' : ''}>${esc(u.name)} (${esc(u.code)})</option>`).join('')}
                     </select></div>`}
+                ${editId ? '' : `<div class="field" data-direct-vendor-wrap ${selectedPo ? 'hidden' : ''}><label>Vendor Name</label>
+                    <input class="input" name="vendorName" placeholder="Vendor / supplier name for this direct receipt" value="" />
+                    <div class="hint">Required for direct receipts without a purchase order.</div></div>`}
                 <div class="field"><label>Received date</label><input class="input" type="date" name="receivedDate" value="${esc(grn?.receivedDate || meta.today || todayInput())}" /></div>
                 <div class="field"><label>Store</label>
                   <select class="select" name="storeId" data-store>
@@ -2302,6 +2305,7 @@ export async function renderGrnForm(ctx, options = {}) {
     const poSelect = form.querySelector('[data-po]');
     const addLineBtn = document.getElementById('grn-add-line');
     const directUnitWrap = form.querySelector('[data-direct-unit-wrap]');
+    const directVendorWrap = form.querySelector('[data-direct-vendor-wrap]');
     window.__grnBins = meta.bins || [];
 
     const filterStoresForGrn = (unitId) => {
@@ -2314,6 +2318,7 @@ export async function renderGrnForm(ctx, options = {}) {
       const poId = poSelect.value;
       linesBody.innerHTML = '';
       directUnitWrap?.toggleAttribute('hidden', !!poId);
+      directVendorWrap?.toggleAttribute('hidden', !!poId);
       if (!poId) {
         /* Direct receipt: no purchase order. */
         po = null;
@@ -2442,6 +2447,7 @@ export async function renderGrnForm(ctx, options = {}) {
       if (noPo) {
         payload.poId = null;
         payload.unitId = form.querySelector('[data-direct-unit]')?.value || null;
+        payload.vendorName = form.querySelector('[name="vendorName"]')?.value.trim() || null;
       } else {
         payload.poId = form.poId.value;
       }

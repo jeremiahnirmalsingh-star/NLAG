@@ -385,10 +385,164 @@ function invoiceLines(ctx, po, body, existingInvoice) {
   return source;
 }
 
+function directGrnInvoicePayload(ctx, body, existing) {
+  const ids = unitScope(ctx);
+  const grnId = optionalId(body, 'grnId') || existing?.grn_id || null;
+  if (!grnId) throw new HttpError(400, 'Select a direct goods receipt.');
+  const grn = ctx.db
+    .prepare(`SELECT * FROM grns WHERE id = ? AND po_id IS NULL AND status = 'posted' AND unit_id IN (${inList(ids)})`)
+    .get(grnId, ...ids);
+  if (!grn) throw new HttpError(400, 'Select a posted direct goods receipt (no purchase order).');
+
+  /* Resolve a registered vendor for the invoice. */
+  let vendorId = optionalId(body, 'vendorId')
+    || grn.vendor_id
+    || matchVendorId(ctx.db, grn.vendor_name)
+    || null;
+  if (!vendorId) {
+    /* Auto-register the direct-receipt vendor name so the invoice can post. */
+    const vendorName = String(grn.vendor_name || '').trim();
+    if (!vendorName) throw new HttpError(400, 'Select a vendor for this invoice.');
+    const code = `V-${vendorName.slice(0, 24).replace(/\s+/g, '-').toUpperCase()}`.slice(0, 40);
+    const now = nowIso();
+    let codeFinal = code; let attempt = 0;
+    while (ctx.db.prepare('SELECT 1 FROM vendors WHERE code = ?').get(codeFinal)) { attempt += 1; codeFinal = `${code}-${attempt}`; }
+    const res = ctx.db
+      .prepare("INSERT INTO vendors(code, name, status, created_at, updated_at) VALUES (?,?,'Active',?,?)")
+      .run(codeFinal, vendorName, now, now);
+    vendorId = Number(res.lastInsertRowid);
+    ctx.db.prepare('UPDATE grns SET vendor_id=? WHERE id=?').run(vendorId, grn.id);
+    audit(ctx, 'CREATE', 'vendor', vendorId, null, { code: codeFinal, name: vendorName, source: 'direct_grn_invoice' });
+  }
+  ensureVendor(ctx.db, vendorId);
+
+  const supplierInvoiceNo = requireText(body, 'supplierInvoiceNo', 'Supplier invoice number', 100);
+  const rawDate = optionalDate(body, 'supplierInvoiceDate', 'Supplier invoice date') || existing?.supplier_invoice_date;
+  if (!rawDate) throw new HttpError(400, 'Supplier invoice date is required.');
+  if (rawDate > today()) throw new HttpError(400, 'Supplier invoice date cannot be in the future.');
+  const dueDate = body.dueDate === undefined ? (existing?.due_date || null) : optionalDate(body, 'dueDate');
+  if (dueDate && dueDate < rawDate) throw new HttpError(400, 'Due date cannot be before the invoice date.');
+  const gstType = String(body.gstType || existing?.gst_type || 'cgst_sgst');
+  if (!GST_TYPES.includes(gstType)) throw new HttpError(400, 'GST type is invalid.');
+
+  const duplicate = ctx.db
+    .prepare(
+      `SELECT id FROM invoices
+        WHERE vendor_id = ? AND supplier_invoice_no = ? COLLATE NOCASE
+          AND status <> 'cancelled' AND deleted_at IS NULL AND id <> ?`
+    )
+    .get(vendorId, supplierInvoiceNo, existing?.id || 0);
+  if (duplicate) throw new HttpError(409, 'This supplier invoice number is already recorded for the vendor.');
+  const existingBill = ctx.db
+    .prepare(
+      `SELECT id, bill_no FROM bills
+        WHERE vendor_id = ? AND invoice_number = ? COLLATE NOCASE AND status <> 'cancelled' AND id <> ?`
+    )
+    .get(vendorId, supplierInvoiceNo, existing?.abmdas_bill_id || 0);
+  if (existingBill) throw new HttpError(409, `Invoice ${supplierInvoiceNo} already exists as bill ${existingBill.bill_no}.`);
+
+  /* Build invoice lines from the direct receipt's accepted quantities,
+     capping against quantities already invoiced on other invoices. */
+  const grnLines = ctx.db
+    .prepare(
+      `SELECT gi.*, i.name AS item_name, i.uom_id AS item_uom_id, i.item_type
+         FROM grn_items gi LEFT JOIN items i ON i.id = gi.item_id
+        WHERE gi.grn_id = ? ORDER BY gi.id`
+    )
+    .all(grn.id);
+  const invoicedQty = ctx.db
+    .prepare(
+      `SELECT COALESCE(SUM(ii.quantity),0) AS qty
+         FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+        WHERE ii.grn_item_id = ? AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND i.id <> ?`
+    );
+  const explicit = Array.isArray(body.lines) ? body.lines : (Array.isArray(body.items) ? body.items : null);
+  const source = [];
+  for (const row of grnLines) {
+    const accepted = Number(row.accepted_quantity) || 0;
+    if (accepted <= 0) continue;
+    const already = Number(invoicedQty.get(row.id, existing?.id || 0).qty) || 0;
+    let quantity = round2(accepted - already);
+    if (explicit) {
+      const override = explicit.find((l) => Number(l.grnItemId) === Number(row.id));
+      if (override && override.quantity !== undefined) quantity = round2(Number(override.quantity));
+    }
+    if (quantity <= 0.004) continue;
+    if (quantity > accepted + 0.004) throw new HttpError(400, `A line quantity exceeds the accepted receipt quantity (${accepted}).`);
+    const line = {
+      poItemId: null,
+      grnItemId: row.id,
+      itemId: row.item_id,
+      description: row.item_name || '',
+      uomId: row.item_uom_id || null,
+      quantity,
+      unitPrice: round2(row.unit_price || 0),
+      discountPercent: Number(row.discount_percent) || 0,
+      discountAmount: Number(row.discount_amount) || 0,
+      taxRate: Number(row.tax_rate) || 0,
+      taxInclusive: !!row.tax_inclusive,
+      grnId: grn.id,
+    };
+    const defaults = row.item_id ? tax.itemDefaults(ctx.db, row.item_id) : {};
+    Object.assign(line, tax.parseLine(line, source.length, defaults, 'Line'));
+    source.push(line);
+  }
+  if (!source.length) throw new HttpError(400, 'There is no accepted quantity left to invoice on this receipt.');
+
+  const headerDiscount = tax.parseHeaderDiscount({
+    discountPercent: body.discountPercent ?? existing?.discount_percent ?? 0,
+    discountAmount: body.discountAmount ?? existing?.discount_amount ?? 0,
+  }, 'Invoice');
+  const document = tax.calculateDocument(source, { ...headerDiscount, roundOff: body.roundOff ?? existing?.round_off });
+  const subtotal = document.subtotal;
+  const taxAmount = document.taxAmount;
+  const netAmount = document.totalAmount;
+  const gstRate = subtotal > 0 && gstType !== 'non_gst' ? round2((taxAmount / subtotal) * 100) : 0;
+  let cgstAmount = 0; let sgstAmount = 0; let igstAmount = 0;
+  if (gstType === 'igst') igstAmount = taxAmount;
+  else if (gstType === 'cgst_sgst') { cgstAmount = round2(taxAmount / 2); sgstAmount = round2(taxAmount - cgstAmount); }
+  if (netAmount <= 0) throw new HttpError(400, 'The invoice value must be greater than zero.');
+
+  const po = { id: null, vendor_id: vendorId, unit_id: grn.unit_id, department_id: null };
+  return {
+    po,
+    grnId,
+    supplierInvoiceNo,
+    supplierInvoiceDate: rawDate,
+    dueDate,
+    gstType,
+    gstRate,
+    subtotal,
+    taxAmount,
+    discountPercent: document.discountPercent,
+    discountAmount: document.discountAmount,
+    baseTotalAmount: document.baseTotalAmount,
+    roundOff: document.roundOff,
+    document,
+    netAmount,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    items: source,
+    departmentId: null,
+    remarks: body.remarks === undefined ? (existing?.remarks || '') : optionalText(body, 'remarks', 1000),
+  };
+}
+
+function matchVendorId(db, name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return null;
+  const row = db.prepare('SELECT id FROM vendors WHERE name = ? COLLATE NOCASE').get(trimmed);
+  return row ? Number(row.id) : null;
+}
+
 function invoicePayload(ctx, body, existing) {
   const poId = optionalId(body, 'poId') || existing?.po_id || null;
-  if (!poId) throw new HttpError(400, 'Select a purchase order.');
   const ids = unitScope(ctx);
+  /* Direct GRN invoicing: a posted receipt with no purchase order. */
+  if (!poId) {
+    return directGrnInvoicePayload(ctx, body, existing);
+  }
   const po = rowOr404(
     ctx.db
       .prepare(
@@ -619,13 +773,25 @@ module.exports = function registerProcurementInvoiceRoutes(router) {
       }));
     const grns = ctx.db
       .prepare(
-        `SELECT g.id, g.grn_no, g.po_id, g.received_date
-           FROM grns g JOIN purchase_orders p ON p.id = g.po_id
-          WHERE g.status = 'posted' AND p.unit_id IN (${ph})
+        `SELECT g.id, g.grn_no, g.po_id, g.received_date, g.vendor_name, g.vendor_id, g.unit_id,
+                COALESCE(v.name, g.vendor_name, pv.name) AS vendor_name_display
+           FROM grns g
+           LEFT JOIN purchase_orders p ON p.id = g.po_id
+           LEFT JOIN vendors pv ON pv.id = p.vendor_id
+           LEFT JOIN vendors v ON v.id = g.vendor_id
+          WHERE g.status = 'posted' AND g.unit_id IN (${ph})
           ORDER BY g.received_date DESC, g.id DESC`
       )
       .all(...ids)
-      .map((row) => ({ id: row.id, grnNo: row.grn_no, poId: row.po_id, receivedDate: row.received_date }));
+      .map((row) => ({
+        id: row.id,
+        grnNo: row.grn_no,
+        poId: row.po_id,
+        receivedDate: row.received_date,
+        direct: row.po_id == null,
+        vendorId: row.vendor_id || null,
+        vendorName: row.vendor_name_display || '',
+      }));
     const categories = ctx.db
       .prepare('SELECT id, name FROM categories WHERE active = 1 ORDER BY name COLLATE NOCASE')
       .all();

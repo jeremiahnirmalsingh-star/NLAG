@@ -1,8 +1,7 @@
 'use strict';
 
 const auth = require('../auth');
-const { HttpError, fileUrlFor } = require('../http');
-const { audit, nowIso, nextAdvanceNo, round2, badRequest, notify } = require('../util');
+const { HttpError, fileUrlFor } = require('../http');const { audit, nowIso, nextAdvanceNo, round2, badRequest, notify } = require('../util');
 const { createAdvance, closeAdvance, availableAdvances, activateAdvance } = require('../services/advance');
 const {
   buildAdvanceStages,
@@ -231,7 +230,7 @@ module.exports = function registerAdvanceRoutes(router) {
       .get(id);
     if (!adv) throw new HttpError(404, 'Advance not found.');
     if (adv.status !== 'returned') throw new HttpError(400, 'Only returned advances can be resubmitted.');
-    if (adv.created_by !== ctx.user.id && !auth.can(ctx.user, 'advance.edit')) {
+    if (adv.created_by !== ctx.user.id && !auth.can(ctx.user, 'advance.edit') && !auth.isAdministratorLevel(ctx.user)) {
       throw new HttpError(403, 'Only the creator can resubmit this advance.');
     }
     ensureFallbackChain(ctx.db);
@@ -254,7 +253,8 @@ module.exports = function registerAdvanceRoutes(router) {
     const { action, comments = '', signatureImage } = ctx.body || {};
     const permission = { approve: 'bill.approve', reject: 'bill.reject', return: 'bill.return' }[action];
     if (!permission) throw new HttpError(400, 'Invalid approval action.');
-    auth.guard(ctx.user, permission);
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, permission);
 
     const id = Number(ctx.params.id);
     const adv = ctx.db
@@ -268,7 +268,7 @@ module.exports = function registerAdvanceRoutes(router) {
 
     const stage = activeStageFor(ctx.db, 'advance_stages', 'advance_id', id);
     if (!stage) throw new HttpError(400, 'No active approval stage found.');
-    if (!canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for the current stage.');
+    if (!admin && !canAct(ctx.user, stage)) throw new HttpError(403, 'You are not the approver for the current stage.');
 
     const now = nowIso();
     const signature = signatureImage || ctx.user.signature_image || null;
@@ -315,26 +315,30 @@ module.exports = function registerAdvanceRoutes(router) {
       message = 'Advance returned to the creator for correction.';
     }
 
-    audit(ctx, action.toUpperCase(), 'advance', id, { status: adv.status, stage: stage.name }, { status: newStatus, comments });
+    audit(ctx, action.toUpperCase(), 'advance', id, { status: adv.status, stage: stage.name }, { status: newStatus, comments, ...(admin ? { adminOverride: true } : {}) });
     return { ok: true, status: newStatus, message, advanceNo: adv.advance_no };
   });
 
   router.put('/api/advances/:id', async (ctx) => {
-    auth.guard(ctx.user, 'advance.edit');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'advance.edit');
     const id = Number(ctx.params.id);
     const adv = ctx.db.prepare('SELECT * FROM advances WHERE id = ?').get(id);
     if (!adv) throw new HttpError(404, 'Advance not found.');
-    if (!['pending', 'returned'].includes(adv.status)) {
+    /* Administrators at level and above may edit any advance, irrespective of creator or status. */
+    if (!admin && !['pending', 'returned'].includes(adv.status)) {
       throw new HttpError(400, 'Only advances awaiting approval can be edited.');
     }
     const b = ctx.body || {};
     const amount = round2(b.amount ?? adv.amount);
     if (!(amount > 0)) throw badRequest('Advance amount must be greater than zero.');
-    if (amount < adv.adjusted_amount) {
-      throw new HttpError(400, 'Amount cannot be less than the amount already adjusted against bills.');
-    }
-    if (amount !== adv.amount && adv.adjusted_amount > 0) {
-      throw new HttpError(400, 'The advance amount cannot be changed after it has been adjusted against a bill.');
+    if (!admin) {
+      if (amount < adv.adjusted_amount) {
+        throw new HttpError(400, 'Amount cannot be less than the amount already adjusted against bills.');
+      }
+      if (amount !== adv.amount && adv.adjusted_amount > 0) {
+        throw new HttpError(400, 'The advance amount cannot be changed after it has been adjusted against a bill.');
+      }
     }
     ctx.db
       .prepare(
@@ -355,31 +359,35 @@ module.exports = function registerAdvanceRoutes(router) {
       // The paid amount is posted to the ledger only after final approval.
       ctx.db.prepare('DELETE FROM advance_ledger WHERE advance_id = ?').run(id);
     }
-    audit(ctx, 'UPDATE', 'advance', id, { amount: adv.amount }, { amount });
+    audit(ctx, 'UPDATE', 'advance', id, { amount: adv.amount }, { amount, ...(admin ? { adminOverride: true } : {}) });
     return { ok: true };
   });
 
   router.post('/api/advances/:id/close', async (ctx) => {
-    auth.guard(ctx.user, 'advance.edit');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'advance.edit');
     const id = Number(ctx.params.id);
     const adv = ctx.db.prepare('SELECT * FROM advances WHERE id = ?').get(id);
     if (!adv) throw new HttpError(404, 'Advance not found.');
     if (adv.status === 'Closed') throw new HttpError(400, 'Advance is already closed.');
+    /* closeAdvance still enforces that only approved advances can be closed. */
     closeAdvance(ctx.db, id, ctx.user.id);
-    audit(ctx, 'CLOSE', 'advance', id, { status: adv.status }, { status: 'Closed' });
+    audit(ctx, 'CLOSE', 'advance', id, { status: adv.status }, { status: 'Closed', ...(admin ? { adminOverride: true } : {}) });
     return { ok: true };
   });
 
   router.delete('/api/advances/:id', async (ctx) => {
-    auth.guard(ctx.user, 'advance.edit');
+    const admin = auth.isAdministratorLevel(ctx.user);
+    if (!admin) auth.guard(ctx.user, 'advance.edit');
     const id = Number(ctx.params.id);
     const adv = ctx.db.prepare('SELECT * FROM advances WHERE id = ?').get(id);
     if (!adv) throw new HttpError(404, 'Advance not found.');
-    if (!['pending', 'returned', 'rejected'].includes(adv.status)) {
+    /* Administrators at level and above may delete any advance, irrespective of creator or status. */
+    if (!admin && !['pending', 'returned', 'rejected'].includes(adv.status)) {
       throw new HttpError(400, 'Only advances that are not yet approved can be deleted.');
     }
     ctx.db.prepare('DELETE FROM advances WHERE id = ?').run(id);
-    audit(ctx, 'DELETE', 'advance', id, { advanceNo: adv.advance_no, amount: adv.amount });
+    audit(ctx, 'DELETE', 'advance', id, { advanceNo: adv.advance_no, amount: adv.amount }, { ...(admin ? { adminOverride: true } : {}) });
     return { ok: true };
   });
 

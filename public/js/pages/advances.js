@@ -7,10 +7,13 @@ import {
 } from '../ui.js';
 
 const OPERATIONAL_STATUSES = ['Open', 'Partially Adjusted', 'Fully Adjusted', 'Closed'];
+const ADMIN_LEVEL_ROLES = ['super_admin','administrator','admin_pastor'];
+function isAdminLevel() { return ADMIN_LEVEL_ROLES.includes(state.user?.roleCode || ''); }
+
 
 function canActOn(stage) {
   if (!stage || stage.status !== 'pending') return false;
-  if (state.user.roleCode === 'super_admin') return true;
+  if (isAdminLevel()) return true;
   if (stage.user_id && Number(stage.user_id) === Number(state.user.id)) return true;
   return state.user.roleCode === stage.roleCode;
 }
@@ -207,8 +210,8 @@ export async function renderDetail(ctx, { id }) {
         <a class="btn" href="#/advances">${icon('arrowLeft')} Back</a>
         ${approved ? `<a class="btn" href="#/advances/${a.id}/print">${icon('printer')} Print voucher</a>` : ''}
         ${a.status === 'returned' && can('advance.create') ? `<button class="btn btn-primary" data-resubmit>${icon('send')} Resubmit</button>` : ''}
-        ${can('advance.edit') && ['Open', 'Partially Adjusted'].includes(a.status) ? `<button class="btn" data-close-adv>${icon('lock')} Close advance</button>` : ''}
-        ${can('advance.edit') && ['pending', 'returned', 'rejected'].includes(a.status) ? `<button class="btn btn-danger" data-delete>${icon('trash')} Delete</button>` : ''}
+        ${(can('advance.edit') || isAdminLevel()) && (['Open', 'Partially Adjusted'].includes(a.status) || isAdminLevel()) ? `<button class="btn" data-close-adv>${icon('lock')} Close advance</button>` : ''}
+        ${(can('advance.edit') || isAdminLevel()) && (['pending', 'returned', 'rejected'].includes(a.status) || isAdminLevel()) ? `<button class="btn btn-danger" data-delete>${icon('trash')} Delete</button>` : ''}
       </div>
     </div>
 

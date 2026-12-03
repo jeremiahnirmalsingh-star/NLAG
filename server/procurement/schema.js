@@ -464,7 +464,7 @@ function ensureProcurementSchema(db) {
     CREATE TABLE IF NOT EXISTS stock_issues (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       issue_no TEXT NOT NULL UNIQUE,
-      requisition_id INTEGER NOT NULL REFERENCES requisitions(id),
+      requisition_id INTEGER REFERENCES requisitions(id),
       unit_id INTEGER NOT NULL REFERENCES units(id),
       store_id INTEGER NOT NULL REFERENCES stores(id),
       issued_to INTEGER NOT NULL REFERENCES users(id),
@@ -474,6 +474,8 @@ function ensureProcurementSchema(db) {
       acknowledged_by INTEGER REFERENCES users(id),
       acknowledged_at TEXT,
       remarks TEXT,
+      issued_by_name TEXT,
+      recipient_details TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -483,6 +485,7 @@ function ensureProcurementSchema(db) {
       issue_id INTEGER NOT NULL REFERENCES stock_issues(id) ON DELETE CASCADE,
       item_id INTEGER NOT NULL REFERENCES items(id),
       bin_id INTEGER REFERENCES bins(id),
+      requisition_item_id INTEGER REFERENCES requisition_items(id),
       quantity REAL NOT NULL,
       unit_cost REAL NOT NULL DEFAULT 0,
       remarks TEXT,
@@ -1857,6 +1860,57 @@ function ensureProcurementSchema(db) {
   ).run();
 
   makeGrnPurchaseOrderOptional(db);
+  makeStockIssueStandalone(db);
+}
+
+/* Material issues can stand alone (no requisition). Older databases created
+   stock_issues.requisition_id NOT NULL; rebuild once, preserving every column,
+   row and index. Adds issuing-person and recipient-traceability columns and
+   links issue lines back to the requested requisition line. */
+function makeStockIssueStandalone(db) {
+  const cols = db.prepare('PRAGMA table_info(stock_issues)').all();
+  const reqCol = cols.find((c) => c.name === 'requisition_id');
+  const needsNullable = !!reqCol && reqCol.notnull === 1;
+
+  const hasCol = (name) => cols.some((c) => c.name === name);
+  const addColumn = (name, def) => {
+    if (!hasCol(name)) db.exec(`ALTER TABLE stock_issues ADD COLUMN ${name} ${def}`);
+  };
+
+  db.exec('PRAGMA foreign_keys=OFF;');
+  try {
+    db.exec('BEGIN;');
+    if (needsNullable) {
+      const table = 'stock_issues';
+      const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table).sql;
+      let createSql = sql.replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?("?\w+"?)/i, 'CREATE TABLE stock_issues_new');
+      createSql = createSql.replace(/(\brequisition_id\b[^,]*?)NOT NULL/i, '$1');
+      db.exec(`CREATE TABLE stock_issues_new${createSql.slice(createSql.indexOf('('))}`);
+      db.exec(`INSERT INTO stock_issues_new SELECT * FROM ${table}`);
+      db.exec(`DROP TABLE ${table}`);
+      db.exec('ALTER TABLE stock_issues_new RENAME TO stock_issues');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_stock_issues_req ON stock_issues(requisition_id);');
+    }
+    addColumn('issued_by_name', 'TEXT');
+    addColumn('recipient_details', 'TEXT');
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys=ON;');
+  }
+
+  /* stock_issue_items: link issued lines back to the requested requisition line. */
+  const itemCols = db.prepare('PRAGMA table_info(stock_issue_items)').all().map((c) => c.name);
+  if (!itemCols.includes('requisition_item_id')) {
+    db.exec('ALTER TABLE stock_issue_items ADD COLUMN requisition_item_id INTEGER REFERENCES requisition_items(id)');
+  }
+
+  /* grns: vendor captured for direct (no-PO) receipts. */
+  const grnCols = db.prepare('PRAGMA table_info(grns)').all().map((c) => c.name);
+  if (!grnCols.includes('vendor_name')) db.exec('ALTER TABLE grns ADD COLUMN vendor_name TEXT');
+  if (!grnCols.includes('vendor_id')) db.exec('ALTER TABLE grns ADD COLUMN vendor_id INTEGER REFERENCES vendors(id)');
 }
 
 /* Goods receipts may be entered without a purchase order. Older databases were

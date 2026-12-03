@@ -247,6 +247,9 @@ export async function renderForm(ctx, options = {}) {
   }
   const presetPo = ctx.route.query?.poId ? Number(ctx.route.query.poId) : null;
   const selectedPoId = id ? invoice.poId : (presetPo || (purchaseOrders.length === 1 ? purchaseOrders[0].id : ''));
+  /* Direct GRNs (posted receipts entered without a purchase order). */
+  const directGrns = (meta.grns || []).filter((g) => g.direct || g.poId == null);
+  const presetSource = id ? 'po' : (ctx.route.query?.source === 'grn' ? 'grn' : 'po');
 
   const gstTypes = meta.gstTypes || Object.keys(GST_LABEL).map((value) => ({ value, label: GST_LABEL[value] }));
   const gstValue = invoice?.gstType || 'cgst_sgst';
@@ -272,20 +275,34 @@ export async function renderForm(ctx, options = {}) {
                 ${id
                   ? `<div class="field span-2"><label>Purchase order</label>
                       <div class="help-block"><b>${esc(invoice.poNo)}</b> \u00b7 ${esc(invoice.vendorName)}</div></div>`
-                  : `<div class="field span-2"><label>Purchase order<span class="req">*</span></label>
+                  : `<div class="field span-2"><label>Invoice source<span class="req">*</span></label>
+                      <select class="select" name="source" data-source>
+                        <option value="po" ${presetSource === 'po' ? 'selected' : ''}>Purchase order</option>
+                        <option value="grn" ${presetSource === 'grn' ? 'selected' : ''}>Direct GRN (no purchase order)</option>
+                      </select>
+                    </div>
+                    <div class="field span-2" data-po-wrap ${presetSource === 'grn' ? 'hidden' : ''}><label>Purchase order<span class="req">*</span></label>
                       <select class="select" name="poId" data-po>
                         <option value="">\u2014 Select purchase order \u2014</option>
                         ${purchaseOrders.map((p) => `<option value="${p.id}" ${String(p.id) === String(selectedPoId) ? 'selected' : ''}>${esc(p.poNo)} \u00b7 ${esc(p.vendorName)} \u00b7 ${PO_STATUS[p.status] || p.status}</option>`).join('')}
                       </select>
                       <div class="hint">Only issued or received purchase orders with posted receipts can be invoiced.</div>
-                    </div>`}
+                    </div>
+                    <div class="field span-2" data-grn-wrap ${presetSource === 'grn' ? '' : 'hidden'}><label>Direct GRN<span class="req">*</span></label>
+                      <select class="select" name="directGrnId" data-direct-grn>
+                        <option value="">\u2014 Select a direct goods receipt \u2014</option>
+                        ${directGrns.map((g) => `<option value="${g.id}">${esc(g.grnNo)}${g.vendorName ? ` \u00b7 ${esc(g.vendorName)}` : ''} \u00b7 ${fmtDate(g.receivedDate)}</option>`).join('')}
+                      </select>
+                      <div class="hint">Posted goods receipts entered without a purchase order. Linked to this invoice.</div>
+                    </div>`
+                }
                 ${field({ label: 'Supplier invoice number', name: 'supplierInvoiceNo', required: true, value: invoice?.supplierInvoiceNo || '', placeholder: 'Invoice number printed by the vendor' })}
                 ${field({ label: 'Supplier invoice date', name: 'supplierInvoiceDate', type: 'date', value: invoice?.supplierInvoiceDate || meta.today || todayInput() })}
                 ${field({ label: 'Due date', name: 'dueDate', type: 'date', value: invoice?.dueDate || '' })}
                 ${field({ label: 'GST type', name: 'gstType', type: 'select', value: gstValue, options: gstTypes.map((g) => ({ value: g.value, label: GST_LABEL[g.value] || g.label })) })}
                 ${field({ label: 'Header discount %', name: 'discountPercent', type: 'number', value: invoice?.discountPercent ?? 0, attrs: 'min="0" max="100" step="0.01"' })}
                 ${field({ label: 'Header discount amount', name: 'discountAmount', type: 'number', value: invoiceHeaderFlatDiscount(invoice, existingItems), attrs: 'min="0" step="0.01"' })}
-                <div class="field span-2"><label>Goods receipt <span class="hint">Optional</span></label>
+                <div class="field span-2" data-po-grn-wrap><label>Goods receipt <span class="hint">Optional</span></label>
                   <select class="select" name="grnId" data-grn>
                     <option value="">\u2014 All posted receipts for this order \u2014</option>
                   </select>
@@ -349,6 +366,12 @@ export async function renderForm(ctx, options = {}) {
   const poInfo = form.querySelector('#invoice-po-info');
   const grnSelect = form.querySelector('[data-grn]');
   const poSelect = form.querySelector('[data-po]');
+  const sourceSelect = form.querySelector('[data-source]');
+  const directGrnSelect = form.querySelector('[data-direct-grn]');
+  const poWrap = form.querySelector('[data-po-wrap]');
+  const grnWrap = form.querySelector('[data-grn-wrap]');
+  const poGrnWrap = form.querySelector('[data-po-grn-wrap]');
+  const directSource = () => (sourceSelect ? sourceSelect.value === 'grn' : false);
 
   const showError = (message) => {
     alertBox.innerHTML = `${icon('alert')} ${esc(message)}`;
@@ -515,6 +538,10 @@ export async function renderForm(ctx, options = {}) {
 
   async function refreshBasis() {
     captureEdits();
+    if (directSource()) {
+      renderDirectGrnBasis();
+      return;
+    }
     const poId = poSelect ? poSelect.value : (invoice ? invoice.poId : '');
     basis = null;
     if (!poId) {
@@ -530,23 +557,78 @@ export async function renderForm(ctx, options = {}) {
     }
   }
 
+  async function renderDirectGrnBasis() {
+    const grnId = directGrnSelect ? directGrnSelect.value : '';
+    if (!grnId) {
+      basisBox.innerHTML = `<div class="empty small" style="padding:24px">Select a direct goods receipt to preview the invoice basis.</div>`;
+      poInfo.innerHTML = `<div class="hint">No direct goods receipt selected.</div>`;
+      recalcInvoiceForm();
+      return;
+    }
+    basisBox.innerHTML = `<div class="empty small" style="padding:24px">Loading receipt basis\u2026</div>`;
+    try {
+      const detail = await api.get(`/api/procurement/grns/${grnId}`);
+      const grn = detail.grn || {};
+      const items = (detail.items || []).filter((l) => (Number(l.acceptedQuantity) || 0) > 0);
+      poInfo.innerHTML = `
+        <div class="stack small">
+          <div class="row"><span class="muted" style="width:120px">Direct GRN</span><span><b>${esc(grn.grnNo)}</b></span></div>
+          <div class="row"><span class="muted" style="width:120px">Vendor</span><span>${esc(grn.vendorName || '\u2014')}</span></div>
+          <div class="row"><span class="muted" style="width:120px">Received</span><span>${fmtDate(grn.receivedDate)}</span></div>
+          <div class="row"><span class="muted" style="width:120px">Lines</span><span>${num(items.length)}</span></div>
+        </div>`;
+      basisBox.innerHTML = items.length
+        ? `<table class="tbl">
+            <thead><tr><th>Item</th><th class="num">Accepted</th><th class="num">Unit price</th><th class="num">Tax %</th><th class="num">Total</th></tr></thead>
+            <tbody>${items.map((line) => `<tr>
+              <td><span class="strong">${esc(line.itemName)}</span><div class="small muted mono">${esc(line.itemCode)}</div></td>
+              <td class="num">${num(line.acceptedQuantity)} ${esc(line.uomCode || '')}</td>
+              <td class="num">${money(line.unitPrice)}</td>
+              <td class="num">${num(line.taxRate)}</td>
+              <td class="num">${money(line.totalAmount)}</td>
+            </tr>`).join('')}</tbody></table>`
+        : `<div class="empty small" style="padding:24px">No accepted quantity on this receipt.</div>`;
+      /* Preview totals. */
+      const gross = round2(items.reduce((sum, l) => sum + (Number(l.totalAmount) || 0), 0));
+      const setDoc = (sel, value) => { const el = form.querySelector(sel); if (el) el.textContent = money(value); };
+      setDoc('[data-inv-total]', gross);
+      setDoc('[data-inv-final]', gross);
+    } catch (e) {
+      basisBox.innerHTML = `<div class="empty small" style="padding:24px">${esc(e.message)}</div>`;
+    }
+  }
+
+  function applySourceVisibility() {
+    const direct = directSource();
+    poWrap?.toggleAttribute('hidden', direct);
+    grnWrap?.toggleAttribute('hidden', !direct);
+    poGrnWrap?.toggleAttribute('hidden', direct);
+    refreshBasis();
+  }
+  sourceSelect?.addEventListener('change', () => { savedEdits = {}; applySourceVisibility(); });
+  directGrnSelect?.addEventListener('change', () => { savedEdits = {}; renderDirectGrnBasis(); });
   poSelect?.addEventListener('change', () => { savedEdits = {}; });
   poSelect?.addEventListener('change', refreshBasis);
   await refreshBasis();
 
   ctx.view.querySelector('[data-save]').addEventListener('click', async () => {
     alertBox.classList.add('hidden');
+    const direct = directSource();
     const poId = poSelect ? poSelect.value : invoice?.poId;
-    if (!poId) return showError('Select a purchase order.');
+    const directGrnId = directGrnSelect ? directGrnSelect.value : '';
+    if (direct && !directGrnId) return showError('Select a direct goods receipt.');
+    if (!direct && !poId) return showError('Select a purchase order.');
     if (!form.supplierInvoiceNo.value.trim()) return showError('Supplier invoice number is required.');
     if (!form.supplierInvoiceDate.value) return showError('Supplier invoice date is required.');
 
-    const invoiceLines = readInvoiceLines(true);
-    if (!invoiceLines.length) return showError('Enter a quantity on at least one invoice line.');
-    for (const line of invoiceLines) {
-      const max = Number(line.max) || 0;
-      if (Number(line.quantity) > max + 0.004) {
-        return showError(`${line.description || 'A line'} exceeds the accepted quantity available for invoicing (${max}).`);
+    const invoiceLines = direct ? [] : readInvoiceLines(true);
+    if (!direct) {
+      if (!invoiceLines.length) return showError('Enter a quantity on at least one invoice line.');
+      for (const line of invoiceLines) {
+        const max = Number(line.max) || 0;
+        if (Number(line.quantity) > max + 0.004) {
+          return showError(`${line.description || 'A line'} exceeds the accepted quantity available for invoicing (${max}).`);
+        }
       }
     }
     const doc = recalcInvoiceForm();
@@ -564,8 +646,8 @@ export async function renderForm(ctx, options = {}) {
       taxInclusive: l.taxInclusive,
     }));
     const body = {
-      poId,
-      grnId: grnSelect.value || null,
+      poId: direct ? null : poId,
+      grnId: direct ? directGrnId : (grnSelect.value || null),
       supplierInvoiceNo: form.supplierInvoiceNo.value.trim(),
       supplierInvoiceDate: form.supplierInvoiceDate.value || null,
       dueDate: form.dueDate.value || null,
@@ -574,8 +656,8 @@ export async function renderForm(ctx, options = {}) {
       discountAmount: Number(form.discountAmount?.value) || 0,
       roundOff: doc.roundOff,
       remarks: form.remarks.value.trim(),
-      lines: linePayload,
-      items: linePayload,
+      lines: direct ? [] : linePayload,
+      items: direct ? [] : linePayload,
     };
 
     try {

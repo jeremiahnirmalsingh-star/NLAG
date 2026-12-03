@@ -556,13 +556,13 @@ function getGrn(ctx, id) {
   return rowOr404(
     ctx.db
       .prepare(
-        `SELECT g.*, p.po_no, p.vendor_id, v.code AS vendor_code, v.name AS vendor_name,
+        `SELECT g.*, p.po_no, p.vendor_id AS po_vendor_id, v.code AS vendor_code, v.name AS vendor_name_join,
                 u.name AS unit_name, s.name AS store_name,
                 ru.name AS received_by_name, cu.name AS created_by_name,
                 (SELECT COUNT(*) FROM grn_items gi WHERE gi.grn_id = g.id) AS item_count
            FROM grns g
            LEFT JOIN purchase_orders p ON p.id = g.po_id
-           LEFT JOIN vendors v ON v.id = p.vendor_id
+           LEFT JOIN vendors v ON v.id = COALESCE(p.vendor_id, g.vendor_id)
            JOIN units u ON u.id = g.unit_id
            LEFT JOIN stores s ON s.id = g.store_id
            JOIN users ru ON ru.id = g.received_by
@@ -580,9 +580,9 @@ function grnOut(row) {
     grnNo: row.grn_no,
     poId: row.po_id,
     poNo: row.po_no || '',
-    vendorId: row.vendor_id,
+    vendorId: row.po_vendor_id || row.vendor_id || null,
     vendorCode: row.vendor_code || '',
-    vendorName: row.vendor_name || '',
+    vendorName: (row.vendor_name || row.vendor_name_join || '').trim(),
     unitId: row.unit_id,
     unitName: row.unit_name || '',
     storeId: row.store_id,
@@ -751,6 +751,13 @@ function grnLineAmounts(poLine, quantity) {
   });
 }
 
+function matchVendorId(db, name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return null;
+  const row = db.prepare('SELECT id FROM vendors WHERE name = ? COLLATE NOCASE').get(trimmed);
+  return row ? Number(row.id) : null;
+}
+
 /* Record a goods receipt that is not tied to any purchase order. The caller
    needs grn.manage; quantities, pricing, tax and stock are captured here and
    inventory/asset posting happens when the draft is posted. */
@@ -855,13 +862,15 @@ function createDirectGrn(ctx, body) {
   transaction(ctx.db, () => {
     const res = ctx.db.prepare(
       `INSERT INTO grns(grn_no, po_id, unit_id, store_id, received_date, received_by, status,
-         challan_no, challan_date, vehicle_no, remarks, discount_percent, flat_discount_amount, discount_amount,
+         challan_no, challan_date, vehicle_no, remarks, vendor_name, vendor_id, discount_percent, flat_discount_amount, discount_amount,
          round_off, excess_authorized, created_by, created_at, updated_at)
-       VALUES (?,NULL,?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,?,?,?)`
+       VALUES (?,NULL,?,?,?,?,'draft',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(
       grnNo, Number(unitId), storeId, receivedDate, ctx.user.id,
       optionalText(body, 'challanNo', 100), optionalDate(body, 'challanDate'),
       optionalText(body, 'vehicleNo', 100), optionalText(body, 'remarks', 1000),
+      optionalText(body, 'vendorName', 200) || null,
+      optionalId(body, 'vendorId') || matchVendorId(ctx.db, optionalText(body, 'vendorName', 200)),
       headerDiscount.discountPercent, headerDiscount.flatDiscountAmount, headerDiscount.discountAmount,
       grnAmounts.roundOff, 1, ctx.user.id, now, now
     );
@@ -2026,13 +2035,13 @@ module.exports = function registerProcurementOrderRoutes(router) {
       .get(...params).c;
     const rows = ctx.db
       .prepare(
-        `SELECT g.*, p.po_no, p.vendor_id, v.code AS vendor_code, v.name AS vendor_name,
+        `SELECT g.*, p.po_no, p.vendor_id AS po_vendor_id, v.code AS vendor_code, v.name AS vendor_name_join,
                 u.name AS unit_name, s.name AS store_name,
                 ru.name AS received_by_name, cu.name AS created_by_name,
                 (SELECT COUNT(*) FROM grn_items gi WHERE gi.grn_id = g.id) AS item_count
            FROM grns g
            LEFT JOIN purchase_orders p ON p.id = g.po_id
-           LEFT JOIN vendors v ON v.id = p.vendor_id
+           LEFT JOIN vendors v ON v.id = COALESCE(p.vendor_id, g.vendor_id)
            JOIN units u ON u.id = g.unit_id
            LEFT JOIN stores s ON s.id = g.store_id
            JOIN users ru ON ru.id = g.received_by

@@ -9,10 +9,13 @@ import {
 /* Imprests are printable once they have received final approval, even if they
    have not been physically issued yet. */
 const PRINTABLE_STATUSES = ['approved', 'Open', 'Partially Settled', 'Settled', 'Overdue'];
+const ADMIN_LEVEL_ROLES = ['super_admin','administrator','admin_pastor'];
+function isAdminLevel() { return ADMIN_LEVEL_ROLES.includes(state.user?.roleCode || ''); }
+
 
 function canActOn(stage) {
   if (!stage || stage.status !== 'pending') return false;
-  if (state.user.roleCode === 'super_admin') return true;
+  if (isAdminLevel()) return true;
   if (stage.userId && Number(stage.userId) === Number(state.user.id)) return true;
   return state.user.roleCode === stage.roleCode;
 }
@@ -280,9 +283,9 @@ export async function renderDetail(ctx, { id }) {
   const i = data.imprest;
   const currentStage = (data.stages || []).find((s) => s.status === 'pending');
   const printable = PRINTABLE_STATUSES.includes(i.status) || !!i.approvedAt;
-  const canSubmit = ['draft', 'returned'].includes(i.status) && can('advance.create');
-  const canIssue = i.status === 'approved' && can('bill.approve');
-  const canDelete = ['draft', 'returned', 'rejected'].includes(i.status) && can('advance.edit');
+  const canSubmit = ['draft', 'returned'].includes(i.status) && (can('advance.create') || isAdminLevel());
+  const canIssue = i.status === 'approved' && (can('bill.approve') || isAdminLevel());
+  const canDelete = (['draft', 'returned', 'rejected'].includes(i.status) || isAdminLevel()) && (can('advance.edit') || isAdminLevel());
 
   const approvalCard = data.stages.length
     ? `<div class="card mt-16">

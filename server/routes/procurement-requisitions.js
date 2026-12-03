@@ -1605,13 +1605,13 @@ module.exports = function registerProcurementRequisitionRoutes(router) {
 
     const rows = ctx.db
       .prepare(
-        `SELECT si.*, s.name AS store_name, iu.name AS issued_by_name,
+        `SELECT si.*, s.name AS store_name, iu.name AS issued_by_display,
                 tu.name AS issued_to_name, r.requisition_no
            FROM stock_issues si
            JOIN stores s ON s.id = si.store_id
            JOIN users iu ON iu.id = si.issued_by
            JOIN users tu ON tu.id = si.issued_to
-           JOIN requisitions r ON r.id = si.requisition_id
+           LEFT JOIN requisitions r ON r.id = si.requisition_id
           WHERE ${where.join(' AND ')}
           ORDER BY si.id DESC
           LIMIT ? OFFSET ?`
@@ -1629,7 +1629,9 @@ module.exports = function registerProcurementRequisitionRoutes(router) {
         issuedTo: row.issued_to,
         issuedToName: row.issued_to_name || '',
         issuedBy: row.issued_by,
-        issuedByName: row.issued_by_name || '',
+        issuedByName: row.issued_by_display || row.issued_by_name || '',
+        recipientDetails: row.recipient_details || '',
+        direct: row.requisition_id == null,
         issuedAt: row.issued_at,
         status: row.status,
         acknowledgedAt: row.acknowledged_at,
@@ -1643,6 +1645,261 @@ module.exports = function registerProcurementRequisitionRoutes(router) {
   router.get('/api/procurement/stock/issues/:id', async (ctx) => {
     auth.guard(ctx.user, 'stock.view');
     return getIssue(ctx, ctx.params.id);
+  });
+
+  /* --------------------------- Material issue ---------------------- */
+
+  /* Active employees who can receive issued material. */
+  router.get('/api/procurement/stock/employees', async (ctx) => {
+    auth.guard(ctx.user, 'stock.view');
+    const rows = ctx.db
+      .prepare(
+        `SELECT u.id, u.name, u.department, u.unit_id, un.name AS unit_name
+           FROM users u LEFT JOIN units un ON un.id = u.unit_id
+          WHERE u.status = 'Active' ORDER BY u.name ASC`
+      )
+      .all();
+    return { employees: rows.map((u) => ({ id: u.id, name: u.name, department: u.department || '', unitId: u.unit_id, unitName: u.unit_name || '' })) };
+  });
+
+  /* Approved material requests available to issue against, with requested lines
+     and remaining quantities (requested minus already issued). */
+  router.get('/api/procurement/stock/requests', async (ctx) => {
+    auth.guard(ctx.user, 'stock.view');
+    const ids = unitScope(ctx);
+    const ph = inList(ids);
+    const statuses = ['approved', 'store_verification', 'sourcing'];
+    const rows = ctx.db
+      .prepare(
+        `SELECT r.*, u.name AS unit_name, d.name AS department_name, ru.name AS requested_by_name
+           FROM requisitions r
+           JOIN units u ON u.id = r.unit_id
+           LEFT JOIN departments d ON d.id = r.department_id
+           LEFT JOIN users ru ON ru.id = r.requested_by
+          WHERE r.deleted_at IS NULL AND r.requirement_type = 'consumable'
+            AND r.unit_id IN (${ph}) AND r.status IN (${statuses.map(() => '?').join(',')})
+          ORDER BY r.id DESC`
+      )
+      .all(...ids, ...statuses);
+    const issuedStmt = ctx.db.prepare(
+      `SELECT COALESCE(SUM(sii.quantity),0) AS qty
+         FROM stock_issue_items sii JOIN stock_issues si ON si.id = sii.issue_id
+        WHERE sii.requisition_item_id = ? AND si.status <> 'closed'`
+    );
+    const requests = rows.map((r) => {
+      const items = requisitionItems(ctx.db, r.id)
+        .filter((line) => line.itemId)
+        .map((line) => {
+          const issued = Number(issuedStmt.get(line.id).qty) || 0;
+          return {
+            requisitionItemId: line.id,
+            itemId: line.itemId,
+            itemName: line.itemName,
+            description: line.description,
+            uomCode: line.uomCode,
+            requestedQuantity: Number(line.quantity) || 0,
+            issuedQuantity: round2(issued),
+            remainingQuantity: round2(Math.max((Number(line.quantity) || 0) - issued, 0)),
+          };
+        });
+      return {
+        id: r.id,
+        requisitionNo: r.requisition_no,
+        status: r.status,
+        unitId: r.unit_id,
+        unitName: r.unit_name || '',
+        departmentName: r.department_name || '',
+        requestedByName: r.requested_by_name || '',
+        purpose: r.purpose || '',
+        items,
+      };
+    });
+    return { requests };
+  });
+
+  /* Unified material issue: issue stock with or without a material request.
+     Stock balances and the append-only ledger are updated in one transaction;
+     every issuance is audit-logged. */
+  router.post('/api/procurement/stock/issues', async (ctx) => {
+    auth.guard(ctx.user, 'stock.manage');
+    const body = ctx.body || {};
+    const ids = unitScope(ctx);
+
+    const storeId = optionalId(body, 'storeId');
+    if (!storeId) throw badRequest('Select a store.');
+    const store = ctx.db
+      .prepare(`SELECT * FROM stores WHERE id=? AND deleted_at IS NULL AND active=1 AND unit_id IN (${inList(ids)})`)
+      .get(storeId, ...ids);
+    if (!store) throw badRequest('Store was not found.');
+    const unitId = Number(store.unit_id);
+
+    const binId = optionalId(body, 'binId');
+    if (binId) {
+      const bin = ctx.db.prepare('SELECT id FROM bins WHERE id=? AND store_id=? AND deleted_at IS NULL').get(binId, storeId);
+      if (!bin) throw badRequest('Bin was not found in the selected store.');
+    }
+
+    /* Issue date (recorded as issued_at). */
+    let issuedAt = nowIso();
+    const issueDate = optionalDate(body, 'issueDate', 'Issue date');
+    if (issueDate) issuedAt = `${issueDate}T${issuedAt.slice(11)}`;
+
+    /* Recipient. */
+    const issuedTo = optionalId(body, 'issuedTo') || optionalId(body, 'recipientId');
+    if (!issuedTo) throw badRequest('Select the recipient (issued to).');
+    const recipient = ctx.db.prepare("SELECT id, name FROM users WHERE id=? AND status='Active'").get(issuedTo);
+    if (!recipient) throw badRequest('Recipient was not found.');
+    const recipientDetails = optionalText(body, 'recipientDetails', 500) || null;
+
+    /* Issuing person. */
+    const issuedBy = optionalId(body, 'issuedBy') || ctx.user.id;
+    const issuedByRow = ctx.db.prepare('SELECT id, name FROM users WHERE id=?').get(issuedBy);
+    if (!issuedByRow) throw badRequest('Issuing person was not found.');
+    const issuedByName = optionalText(body, 'issuedByName', 200) || issuedByRow.name || '';
+
+    const remarks = optionalText(body, 'remarks', 1000);
+
+    /* Optional material request reference. */
+    const requisitionId = optionalId(body, 'requisitionId') || optionalId(body, 'materialRequestId') || null;
+    let requisition = null;
+    if (requisitionId) {
+      requisition = ctx.db
+        .prepare(`SELECT * FROM requisitions WHERE id=? AND deleted_at IS NULL AND unit_id IN (${inList(ids)})`)
+        .get(requisitionId, ...ids);
+      if (!requisition) throw badRequest('Material request was not found.');
+      if (!['approved', 'store_verification', 'sourcing', 'issued'].includes(requisition.status)) {
+        throw badRequest('Material request is not approved for issue.');
+      }
+      if (requisition.unit_id !== unitId) throw badRequest('Material request belongs to a different unit.');
+    }
+
+    const list = Array.isArray(body.lines) ? body.lines : (Array.isArray(body.items) ? body.items : []);
+    if (!list.length) throw badRequest('Add at least one item to issue.');
+
+    /* Validate items + quantities. */
+    const lines = list.map((line, index) => {
+      const itemId = optionalId(line, 'itemId');
+      if (!itemId) throw badRequest(`Line ${index + 1}: select an item.`);
+      const item = ctx.db.prepare('SELECT * FROM items WHERE id=? AND deleted_at IS NULL AND active=1').get(itemId);
+      if (!item) throw badRequest(`Line ${index + 1}: item was not found.`);
+      const quantity = Number(line.quantity ?? line.qty);
+      if (!Number.isFinite(quantity) || quantity <= 0) throw badRequest(`Line ${index + 1}: quantity must be greater than zero.`);
+      let requisitionItemId = optionalId(line, 'requisitionItemId');
+      /* Cap against the remaining requested quantity when issuing against a request. */
+      if (requisition) {
+        if (requisitionItemId) {
+          const reqItem = ctx.db.prepare('SELECT * FROM requisition_items WHERE id=? AND requisition_id=?').get(requisitionItemId, requisition.id);
+          if (!reqItem) throw badRequest(`Line ${index + 1}: requested line was not found on this material request.`);
+          const issued = Number(ctx.db
+            .prepare(`SELECT COALESCE(SUM(sii.quantity),0) AS qty FROM stock_issue_items sii JOIN stock_issues si ON si.id=sii.issue_id
+                       WHERE sii.requisition_item_id=? AND si.status <> 'closed'`)
+            .get(requisitionItemId).qty) || 0;
+          const remaining = round2(Math.max((Number(reqItem.quantity) || 0) - issued, 0));
+          if (quantity > remaining + 0.004) {
+            throw badRequest(`Line ${index + 1}: quantity exceeds the remaining requested quantity (${remaining}).`);
+          }
+        }
+      } else {
+        requisitionItemId = null;
+      }
+      const unitCost = line.unitCost === undefined || line.unitCost === null || line.unitCost === ''
+        ? (Number(item.standard_cost) || 0) : Number(line.unitCost);
+      return {
+        itemId, quantity: round2(quantity), unitCost: round2(unitCost),
+        remarks: optionalText(line, 'remarks', 300) || null, trackInventory: !!item.track_inventory,
+        requisitionItemId, itemName: item.name,
+      };
+    });
+
+    /* Pick stock per tracked item (sufficient balance in a single balance row). */
+    const picks = new Map();
+    for (const line of lines) {
+      if (!line.trackInventory) continue;
+      const params = [storeId, line.itemId];
+      let sql = 'SELECT * FROM stock_balances WHERE store_id=? AND item_id=? AND quantity > 0';
+      if (binId) { sql += ' AND bin_id=?'; params.push(binId); }
+      sql += ' ORDER BY quantity DESC, id ASC';
+      const rows = ctx.db.prepare(sql).all(...params);
+      const available = round2(rows.reduce((sum, row) => sum + Number(row.quantity || 0), 0));
+      const pick = rows.find((row) => Number(row.quantity) >= line.quantity);
+      if (!pick) {
+        throw badRequest(`Insufficient stock for ${line.itemName}: required ${line.quantity}, available ${available}.`);
+      }
+      picks.set(line, { ...pick });
+    }
+
+    const issueNo = nextIssueNo();
+    const now = nowIso();
+    let issueId;
+
+    transaction(ctx.db, () => {
+      const issueRes = ctx.db
+        .prepare(
+          `INSERT INTO stock_issues(issue_no, requisition_id, unit_id, store_id, issued_to, issued_by,
+             issued_at, status, remarks, issued_by_name, recipient_details, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,'issued',?,?,?,?,?)`
+        )
+        .run(
+          issueNo, requisitionId, unitId, storeId, issuedTo, issuedBy,
+          issuedAt, remarks, issuedByName, recipientDetails, now, now
+        );
+      issueId = Number(issueRes.lastInsertRowid);
+
+      const insertIssueItem = ctx.db.prepare(
+        `INSERT INTO stock_issue_items(issue_id, item_id, bin_id, requisition_item_id, quantity, unit_cost, remarks, created_at)
+         VALUES (?,?,?,?,?,?,?,?)`
+      );
+      const insertLedger = ctx.db.prepare(
+        `INSERT INTO stock_ledger(unit_id, store_id, bin_id, item_id, transaction_type, reference_type,
+           reference_id, quantity_in, quantity_out, unit_cost, balance_after, transaction_date,
+           created_by, created_at)
+         VALUES (?,?,?,?,'issue','stock_issue',?,0,?,?,?,?,?,?)`
+      );
+
+      for (const line of lines) {
+        if (!line.trackInventory) {
+          insertIssueItem.run(issueId, line.itemId, null, line.requisitionItemId, line.quantity, line.unitCost, line.remarks, now);
+          continue;
+        }
+        const pick = picks.get(line);
+        const newQty = round2(Number(pick.quantity) - line.quantity);
+        if (newQty < 0) throw badRequest('Stock changed while issuing. Reload and try again.');
+        ctx.db.prepare('UPDATE stock_balances SET quantity=?, updated_at=? WHERE id=?').run(newQty, now, pick.id);
+        insertLedger.run(unitId, storeId, pick.bin_id, line.itemId, issueId, line.quantity, line.unitCost, newQty, today(), issuedBy, now);
+        insertIssueItem.run(issueId, line.itemId, pick.bin_id, line.requisitionItemId, line.quantity, line.unitCost, line.remarks, now);
+      }
+
+      /* Traceability + status for a linked material request. */
+      if (requisition) {
+        ctx.db.prepare('UPDATE requisitions SET stock_issue_id=?, updated_at=? WHERE id=?').run(issueId, now, requisition.id);
+        const fullyIssued = ctx.db
+          .prepare(
+            `SELECT COALESCE(SUM(ri.quantity),0) AS requested,
+                    (SELECT COALESCE(SUM(sii.quantity),0) FROM stock_issue_items sii JOIN stock_issues si ON si.id=sii.issue_id
+                      WHERE sii.requisition_item_id=ri.id AND si.status <> 'closed') AS issued
+               FROM requisition_items ri WHERE ri.requisition_id=? AND ri.item_id IS NOT NULL`
+          )
+          .all(requisition.id)
+          .every((r) => Number(r.issued) + 0.004 >= Number(r.requested));
+        if (fullyIssued) {
+          ctx.db.prepare("UPDATE requisitions SET status='issued', updated_at=? WHERE id=?").run(now, requisition.id);
+        }
+      }
+    });
+
+    audit(ctx, 'ISSUE', 'stock_issue', issueId, null, {
+      issueNo, storeId, binId: binId || null, issuedTo, issuedBy, issuedByName,
+      requisitionId, recipientDetails, remarks,
+      lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, requisitionItemId: l.requisitionItemId })),
+      ...(ctx.user && auth.isAdministratorLevel(ctx.user) ? { adminOverride: true } : {}),
+    });
+    notify(
+      [issuedTo],
+      'Material issued',
+      `${issueNo} issued to you${requisition ? ` against ${requisition.requisition_no}` : ''}.`,
+      `/stocks?tab=issues`
+    );
+    return { ok: true, status: 'issued', issueId, issueNo, requisitionId };
   });
 
   /* --------------------------- Adjustments ------------------------ */
