@@ -480,6 +480,10 @@ function ensureFleetSchema(db) {
   db.prepare('INSERT OR IGNORE INTO fuel_card_providers(name, active, created_at) VALUES (?, 1, ?)').run('HPCL', nowProvider);
   /* Existing databases created before Parent Accounts. */
   addColumn('fuel_cards', 'parent_account_id', 'INTEGER REFERENCES fuel_parent_accounts(id)');
+  /* Opening-odometer provenance for trips. */
+  addColumn('fleet_trips', 'opening_odometer_auto', 'REAL');
+  addColumn('fleet_trips', 'opening_odometer_overridden', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn('fleet_trips', 'opening_odometer_override_reason', "TEXT NOT NULL DEFAULT ''");
 
   /* Audited marker for the shared-master design. INSERT OR IGNORE keeps restarts
      repeat-safe and never overwrites an administrator's settings. */

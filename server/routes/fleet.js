@@ -1892,6 +1892,134 @@ module.exports = function registerFleetRoutes(router) {
     };
   });
 
+  /* Closing odometer of a vehicle's most recent COMPLETED trip. */
+  function lastCompletedEndKm(db, vehicleId, excludeTripId = 0) {
+    if (!vehicleId) return null;
+    const row = db
+      .prepare(
+        `SELECT end_km FROM fleet_trips
+          WHERE vehicle_id = ? AND status = 'COMPLETED' AND end_km IS NOT NULL AND id <> ?
+          ORDER BY COALESCE(completed_at, closed_at, updated_at, created_at) DESC, id DESC LIMIT 1`
+      )
+      .get(Number(vehicleId), Number(excludeTripId) || 0);
+    return row && row.end_km != null ? Number(row.end_km) : null;
+  }
+
+  /* Suggested opening odometer for a vehicle + provenance. */
+  router.get('/api/fleet/odometer-suggestion', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    const vehicleId = Number(ctx.query.vehicleId);
+    if (!Number.isInteger(vehicleId) || vehicleId <= 0) throw badRequest('Select a vehicle.');
+    const vehicle = ctx.db.prepare('SELECT id, reg_no, odometer_km FROM fleet_vehicles WHERE id = ? AND deleted_at IS NULL').get(vehicleId);
+    if (!vehicle || !unitVisible(ctx.unitIds, vehicle.unit_id)) throw badRequest('Choose a valid vehicle.');
+    const lastCompleted = lastCompletedEndKm(ctx.db, vehicleId);
+    const vehicleOdometer = vehicle.odometer_km == null ? null : Number(vehicle.odometer_km);
+    return {
+      vehicleId,
+      lastCompletedEndKm: lastCompleted,
+      vehicleOdometerKm: vehicleOdometer,
+      /* Auto-populated opening odometer: closing km of most recent completed trip. */
+      autoOpeningKm: lastCompleted != null ? lastCompleted : vehicleOdometer,
+    };
+  });
+
+  /* Transport Manager: directly create + record a vehicle trip WITHOUT a prior
+     vehicle booking request. Vehicle + driver are assigned immediately
+     (immediate vehicle allocation); opening odometer is auto-populated from the
+     vehicle's most recent completed trip's closing km, but can be modified with
+     a recorded reason. Logs are written and the standard approval workflow
+     (closure verification) applies. */
+  router.post('/api/fleet/trips', async (ctx) => {
+    requireFleetManager(ctx);
+    const b = ctx.body || {};
+    const vehicleId = integer(b.vehicleId, 'Vehicle', { required: true, min: 1, max: 100000000 });
+    const driverId = integer(b.driverId, 'Driver', { required: true, min: 1, max: 100000000 });
+    const vehicle = ctx.db.prepare("SELECT * FROM fleet_vehicles WHERE id = ? AND deleted_at IS NULL AND status = 'ACTIVE'").get(vehicleId);
+    if (!vehicle || !unitVisible(ctx.unitIds, vehicle.unit_id)) throw badRequest('Choose an active vehicle.');
+    const driver = activeDriver(ctx.db, driverId, ctx.unitIds);
+    if (!driver) throw badRequest('Choose an active driver from the common employee master.');
+    if ((Number(vehicle.seats) || 0) < integer(b.passengers ?? 1, 'Number of persons', { min: 1, max: 60 })) {
+      throw badRequest('The selected vehicle does not have enough seats.');
+    }
+
+    const journeyDate = dateField(b.journeyDate ?? b.date, 'Journey date');
+    const startTime = timeField(b.startTime ?? b.time, 'Start time');
+    const purpose = text(b.purpose, 500);
+    if (!purpose) throw badRequest('Purpose is required.');
+    const destination = text(b.destination ?? b.dropName ?? b.dropAddress, 500);
+    const pickupName = text(b.pickupName ?? b.pickupAddress ?? b.pickup, 200);
+    const unitId = selectedUnitId(ctx, b.unitId ?? vehicle.unit_id);
+
+    const startAt = `${journeyDate}T${startTime || '00:00'}`;
+    const endTime = timeField(b.endTime, 'End time');
+    const endDate = dateField(b.endDate ?? journeyDate, 'End date');
+    const endAt = `${endDate}T${endTime || startTime || '00:00'}`;
+    const start = new Date(startAt);
+    const end = new Date(endAt);
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) throw badRequest('Enter a valid start and end date/time.');
+    if (end.getTime() < start.getTime()) throw badRequest('End date/time cannot be before the start.');
+
+    /* Opening odometer: auto-populated from closing km of most recent completed
+       trip; may be modified with a recorded reason + audit trail. */
+    const auto = lastCompletedEndKm(ctx.db, vehicleId);
+    const providedStartKm = b.startKm ?? b.openingKm ?? b.openingOdometer;
+    const startKm = providedStartKm === undefined || providedStartKm === null || providedStartKm === ''
+      ? auto
+      : decimal(providedStartKm, 'Opening odometer', { min: 0 });
+    const overridden = auto != null && startKm != null && Number(startKm) !== Number(auto);
+    const overrideReason = text(b.startKmOverrideReason ?? b.openingOdometerReason ?? b.overrideReason, 500);
+    if (overridden && !overrideReason) throw badRequest('Reason is required when modifying the automatically fetched opening odometer reading.');
+    const endKm = b.endKm === undefined || b.endKm === null || b.endKm === '' ? null : decimal(b.endKm, 'Closing odometer', { min: 0 });
+    if (endKm != null && startKm != null && endKm < startKm) throw badRequest('Closing km cannot be less than opening km.');
+
+    const bookingNo = nextSequence('fleet_booking', { prefix: 'FD', year: false, pad: 4 });
+    const now = nowIso();
+    const result = ctx.db
+      .prepare(
+        `INSERT INTO fleet_trips(
+           booking_no, requester_id, department_id, unit_id,
+           pickup_name, pickup_address, drop_name, drop_address,
+           start_at, end_at, passengers, purpose, employee_id, mobile,
+           travel_category, journey_date, start_time, priority, special_remarks, remarks,
+           status, vehicle_id, driver_id, start_km, end_km,
+           opening_odometer_auto, opening_odometer_overridden, opening_odometer_override_reason,
+           transport_approved_at, assigned_at, created_at, updated_at
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'ASSIGNED',?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        bookingNo, ctx.user.id, integer(b.departmentId, 'Department', { min: 1 }) || null, unitId,
+        pickupName, text(b.pickupAddress, 500), destination, destination,
+        start.toISOString(), end.toISOString(), integer(b.passengers ?? 1, 'Number of persons', { min: 1, max: 60 }),
+        purpose, text(b.employeeId, 100), text(b.mobile, 50),
+        text(b.travelCategory, 50) || 'OTHERS', journeyDate, startTime, text(b.priority, 20) || 'NORMAL',
+        text(b.specialRemarks ?? b.remarks, 1000), text(b.remarks, 1000),
+        vehicleId, driverId, startKm, endKm,
+        auto, overridden ? 1 : 0, overrideReason,
+        now, now, now, now
+      );
+    const id = Number(result.lastInsertRowid);
+    const link = `#/fleet/bookings/${id}`;
+
+    ctx.db
+      .prepare(`INSERT INTO fleet_trip_updates(trip_id, update_type, location_name, remarks, created_by, created_at)
+                VALUES (?, 'PROGRESS', ?, ?, ?, ?)`)
+      .run(id, pickupName, `Direct trip created by Transport Manager. Vehicle ${vehicle.reg_no}. Driver ${driver.name || driver.employee_code || driverId}.`, ctx.user.id, now);
+
+    audit(ctx, 'CREATE', 'fleet_booking', id, null, {
+      bookingNo, source: 'direct_transport_manager', vehicleId, driverId, purpose, destination,
+      journeyDate, startTime, startKm, endKm,
+      openingOdometerAuto: auto, openingOdometerOverridden: overridden, openingOdometerOverrideReason: overrideReason,
+    });
+    /* Odometer override is separately audited for reference + verification. */
+    if (overridden) {
+      audit(ctx, 'UPDATE', 'fleet_trip_odometer', id, { autoOpeningKm: auto }, { openingKm: startKm, reason: overrideReason, overriddenBy: ctx.user.id });
+    }
+
+    const driverIds = driverUserIds(ctx.db, driverId);
+    notify(driverIds, `${bookingNo} assigned to you`, `Direct trip assigned. Vehicle ${vehicle.reg_no}. Destination ${destination || '—'}. Reporting ${startAt}.`, link);
+    return { id, bookingNo, status: 'ASSIGNED', startKm, autoOpeningKm: auto, openingOdometerOverridden: overridden, endKm };
+  });
+
   router.post('/api/fleet/trips/:id/start', async (ctx) => {
     auth.guard(ctx.user, 'fleet.view');
     const id = Number(ctx.params.id);
@@ -1904,7 +2032,18 @@ module.exports = function registerFleetRoutes(router) {
       if (trip.status !== 'ASSIGNED') throw badRequest('Only an assigned trip can be started.');
 
       const checklist = checklistFromBody(b);
-      const startKm = decimal(b.startKm ?? trip.start_km, 'Starting km', { required: true });
+      /* Opening odometer: auto-populated from closing km of the vehicle's most
+         recent completed trip; can be modified but then a reason is required. */
+      const auto = trip.opening_odometer_auto != null
+        ? Number(trip.opening_odometer_auto)
+        : (lastCompletedEndKm(ctx.db, trip.vehicle_id, id) ?? (trip.start_km == null ? null : Number(trip.start_km)));
+      const provided = b.startKm === undefined || b.startKm === null || b.startKm === '' ? trip.start_km : b.startKm;
+      const startKm = decimal(provided ?? auto, 'Starting km', { required: true });
+      const startKmOverridden = auto != null && Number(startKm) !== Number(auto);
+      const startKmOverrideReason = text(b.startKmOverrideReason ?? b.openingOdometerReason ?? b.overrideReason, 500);
+      if (startKmOverridden && !startKmOverrideReason && !(trip.opening_odometer_overridden && trip.opening_odometer_override_reason)) {
+        throw badRequest('Reason is required when modifying the automatically fetched opening odometer reading.');
+      }
       const fuelLevel = text(b.fuelLevel, 80);
       const condition = text(b.condition, 500);
       if (!fuelLevel) throw badRequest('Record the starting fuel level.');
@@ -1918,12 +2057,13 @@ module.exports = function registerFleetRoutes(router) {
               SET status = 'STARTED', started_at = ?, started_by = ?, checklist_complete = 1,
                   start_checklist = ?, start_fuel_level = ?, start_condition = ?,
                   start_gps_lat = ?, start_gps_lng = ?, start_selfie_path = ?,
-                  start_km = ?, updated_at = ?
+                  start_km = ?, opening_odometer_auto = COALESCE(opening_odometer_auto, ?),
+                  opening_odometer_overridden = ?, opening_odometer_override_reason = ?, updated_at = ?
             WHERE id = ?`
         )
         .run(
           now, ctx.user.id, JSON.stringify(checklist), fuelLevel, condition,
-          gps.lat, gps.lng, selfieUrl, startKm, now, id
+          gps.lat, gps.lng, selfieUrl, startKm, auto, startKmOverridden ? 1 : 0, startKmOverrideReason, now, id
         );
       ctx.db
         .prepare(
@@ -1940,7 +2080,12 @@ module.exports = function registerFleetRoutes(router) {
         );
       audit(ctx, 'UPDATE', 'fleet_booking', id, { status: trip.status }, {
         status, startedAt: now, checklist, fuelLevel, condition, startKm,
+        autoOpeningKm: auto, openingOdometerOverridden: startKmOverridden, openingOdometerOverrideReason: startKmOverrideReason,
       });
+      /* Separately audit odometer override for reference + verification. */
+      if (startKmOverridden) {
+        audit(ctx, 'UPDATE', 'fleet_trip_odometer', id, { autoOpeningKm: auto }, { openingKm: startKm, reason: startKmOverrideReason, overriddenBy: ctx.user.id });
+      }
       notify(
         tripParticipantIds(ctx.db, trip),
         `${trip.booking_no} started`,
