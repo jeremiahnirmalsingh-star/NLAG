@@ -100,7 +100,8 @@ export async function renderFuelCards(ctx) {
               <td class="num">${money(c.totalRecharged)}</td>
               <td class="num">${money(c.totalSpent)}</td>
               <td class="num"><b class="${c.balance < 0 || (c.minBalance > 0 && c.balance <= c.minBalance) ? 'text-danger' : ''}">${money(c.balance)}</b></td>
-              <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button></td>
+              <td><button class="btn btn-sm" type="button" data-card-view="${c.id}">View</button>
+                ${canManage ? `<button class="btn btn-sm btn-danger" type="button" data-card-delete="${c.id}">Delete</button>` : ''}</td>
             </tr>`).join('')}
             </tbody></table>`
           : '<div class="empty">No fuel cards yet. Click "Add card" to register a BPCL or HPCL card.</div>'}
@@ -261,6 +262,18 @@ export async function renderFuelCards(ctx) {
 
   ctx.view.querySelectorAll('[data-card-recharge]').forEach((btn) => {
     btn.addEventListener('click', () => openRecharge(btn.dataset.cardRecharge));
+  });
+
+  ctx.view.querySelectorAll('[data-card-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ok = window.confirm('Delete this fuel card? Its history is retained for audit, but it will be removed and can no longer be used for payments.');
+      if (!ok) return;
+      try {
+        await api.del(`/api/fleet/fuel-cards/${btn.dataset.cardDelete}`);
+        toast('Fuel card removed.');
+        refresh();
+      } catch (err) { toast(err.message || 'Could not remove the card.', 'error'); }
+    });
   });
 
   ctx.view.querySelector('[data-add-parent]')?.addEventListener('click', () => {

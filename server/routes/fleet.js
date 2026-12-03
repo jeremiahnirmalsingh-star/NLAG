@@ -2757,7 +2757,7 @@ module.exports = function registerFleetRoutes(router) {
     const spent = db
       .prepare(`SELECT COALESCE(SUM(e.amount),0) AS n FROM fleet_vehicle_expenses e
                 JOIN fuel_cards c ON c.id = e.fuel_card_id
-                WHERE c.parent_account_id = ? AND c.deleted_at IS NULL AND e.payment_method = 'fuel_card' AND e.deleted_at IS NULL`)
+                WHERE c.parent_account_id = ? AND e.payment_method = 'fuel_card' AND e.deleted_at IS NULL`)
       .get(parentId).n;
     return round2((Number(rechargedParent) || 0) + (Number(rechargedCard) || 0) - (Number(spent) || 0));
   }
@@ -2960,6 +2960,16 @@ module.exports = function registerFleetRoutes(router) {
     const card = fuelCardOut(ctx.db, fuelCardRow(ctx, existing.id));
     audit(ctx, 'UPDATE', 'fuel_card', existing.id, { status: existing.status }, { status: card.status });
     return { ok: true, card };
+  });
+
+  /* Remove an already-entered fuel card (soft delete; history retained for audit). */
+  router.delete('/api/fleet/fuel-cards/:id', async (ctx) => {
+    requireFleetManager(ctx);
+    const existing = fuelCardRow(ctx, Number(ctx.params.id));
+    const now = nowIso();
+    ctx.db.prepare('UPDATE fuel_cards SET deleted_at=?, updated_at=? WHERE id=?').run(now, now, existing.id);
+    audit(ctx, 'DELETE', 'fuel_card', existing.id, { provider: existing.provider, cardLast4: existing.card_last4 }, null);
+    return { ok: true };
   });
 
   router.get('/api/fleet/fuel-cards/:id', async (ctx) => {
