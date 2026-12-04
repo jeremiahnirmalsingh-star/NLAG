@@ -83,33 +83,67 @@ function defaultEnd() {
 
 /* Transport Manager: record a vehicle trip directly, without a prior booking
    request. Vehicle + driver assigned immediately; opening odometer auto-fetched
-   (closing km of most recent completed trip) and editable with a recorded reason. */
-function openDirectTrip(ctx, meta) {
+   (closing km of most recent completed trip) and editable with a recorded reason.
+
+   Save & New keeps the operator in the Direct Trip module: it saves the current
+   trip and immediately opens a fresh form, retaining only the repetitive header
+   fields (vehicle, driver, journey date/time, pickup and passenger count).
+   Save & Close saves and returns to the booking list. */
+const DIRECT_TRIP_DEFAULTS_KEY = 'abmdas.fleet.directTripDefaults';
+
+function readDirectTripDefaults() {
+  try {
+    const raw = sessionStorage.getItem(DIRECT_TRIP_DEFAULTS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberDirectTripDefaults(values) {
+  try {
+    sessionStorage.setItem(DIRECT_TRIP_DEFAULTS_KEY, JSON.stringify(values));
+  } catch {
+    /* Session storage is optional; the form still works without it. */
+  }
+}
+
+function openDirectTrip(ctx, meta, options = {}) {
   const vehicles = (meta.vehicles || []).filter((v) => v.active !== false);
   const drivers = meta.drivers || [];
+  const retained = { ...readDirectTripDefaults(), ...(options.retain || {}) };
+  const today = new Date(new Date().getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const selected = (value, fallback = '') => (value == null || value === '' ? fallback : value);
+  const vehicleValue = selected(retained.vehicleId);
+  const driverValue = selected(retained.driverId);
+  const journeyDate = selected(retained.journeyDate, today);
+  const startTime = selected(retained.startTime, '09:00');
+  const pickupName = selected(retained.pickupName);
+  const passengers = selected(retained.passengers, '1');
+
   modal({
     title: 'Direct trip',
-    subtitle: 'Create and record a trip without a prior vehicle booking request',
+    subtitle: 'Create and record a trip without a prior vehicle booking request. Use Save & New to continue with the next trip.',
     size: 'lg',
     body: `<div class="form-grid">
         <div class="field"><label>Vehicle<span class="req">*</span></label>
           <select class="select" name="vehicleId" data-f="vehicleId" required>
             <option value="">— Select vehicle —</option>
-            ${vehicles.map((v) => `<option value="${v.id}">${esc(v.regNo || v.reg_no)} ${esc(v.model || '')}</option>`).join('')}
+            ${vehicles.map((v) => `<option value="${v.id}" ${String(v.id) === String(vehicleValue) ? 'selected' : ''}>${esc(v.regNo || v.reg_no)} ${esc(v.model || '')}</option>`).join('')}
           </select></div>
         <div class="field"><label>Driver<span class="req">*</span></label>
           <select class="select" name="driverId" data-f="driverId" required>
             <option value="">— Select driver —</option>
-            ${drivers.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}
+            ${drivers.map((d) => `<option value="${d.id}" ${String(d.id) === String(driverValue) ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
           </select></div>
         <div class="field span-2"><label>Purpose<span class="req">*</span></label><input class="input" data-f="purpose" required placeholder="Purpose of the trip" /></div>
         <div class="field span-2"><label>Destination<span class="req">*</span></label><input class="input" data-f="destination" required placeholder="Destination" /></div>
-        <div class="field"><label>Journey date<span class="req">*</span></label><input class="input" type="date" data-f="journeyDate" value="${new Date(new Date().getTime() - new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)}" required /></div>
-        <div class="field"><label>Start time<span class="req">*</span></label><input class="input" type="time" data-f="startTime" value="09:00" required /></div>
-        <div class="field"><label>End date</label><input class="input" type="date" data-f="endDate" value="${new Date(new Date().getTime() - new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)}" /></div>
+        <div class="field"><label>Journey date<span class="req">*</span></label><input class="input" type="date" data-f="journeyDate" value="${esc(journeyDate)}" required /></div>
+        <div class="field"><label>Start time<span class="req">*</span></label><input class="input" type="time" data-f="startTime" value="${esc(startTime)}" required /></div>
+        <div class="field"><label>End date</label><input class="input" type="date" data-f="endDate" value="${esc(today)}" /></div>
         <div class="field"><label>End time</label><input class="input" type="time" data-f="endTime" /></div>
-        <div class="field"><label>Pickup</label><input class="input" data-f="pickupName" placeholder="Pickup location" /></div>
-        <div class="field"><label>Persons</label><input class="input" type="number" min="1" data-f="passengers" value="1" /></div>
+        <div class="field"><label>Pickup</label><input class="input" data-f="pickupName" value="${esc(pickupName)}" placeholder="Pickup location" /></div>
+        <div class="field"><label>Persons</label><input class="input" type="number" min="1" data-f="passengers" value="${esc(passengers)}" /></div>
         <div class="field"><label>Opening odometer (km)</label>
           <input class="input" type="number" min="0" step="0.1" data-f="startKm" data-opening placeholder="Auto from last completed trip" />
           <div class="small muted" data-opening-hint>Auto-populated from closing km of the vehicle's most recent completed trip.</div></div>
@@ -122,7 +156,9 @@ function openDirectTrip(ctx, meta) {
           <input class="input" data-f="startKmOverrideReason" placeholder="Reason for modifying the automatically fetched opening reading" /></div>
         <div class="field span-2"><label>Remarks</label><input class="input" data-f="remarks" /></div>
       </div>`,
-    footer: '<button class="btn" data-modal-close>Cancel</button><button class="btn btn-primary" data-save>Create trip</button>',
+    footer: `<button class="btn" data-modal-close>Cancel</button>
+      <button class="btn" data-save-close>Save &amp; Close</button>
+      <button class="btn btn-primary" data-save-new>Save &amp; New</button>`,
     onMount(el, close) {
       const vehicleSelect = el.querySelector('[data-f="vehicleId"]');
       const opening = el.querySelector('[data-opening]');
@@ -153,8 +189,16 @@ function openDirectTrip(ctx, meta) {
       }
       vehicleSelect.addEventListener('change', refreshOpening);
       opening.addEventListener('input', syncReason);
+      if (vehicleSelect.value) refreshOpening();
 
-      el.querySelector('[data-save]').addEventListener('click', async () => {
+      /* Continuous entry: land the cursor on the first field the operator still
+         has to fill for the next trip. */
+      const firstEmpty = el.querySelector('[data-f="purpose"]');
+      (vehicleSelect.value && el.querySelector('[data-f="driverId"]').value ? firstEmpty : vehicleSelect)?.focus();
+
+      let saving = false;
+      async function submit(mode) {
+        if (saving) return;
         const body = {};
         el.querySelectorAll('[data-f]').forEach((i) => { const v = i.value.trim(); if (v !== '') body[i.dataset.f] = v; });
         if (!body.vehicleId || !body.driverId) { toast('Select a vehicle and driver.', 'error'); return; }
@@ -168,14 +212,46 @@ function openDirectTrip(ctx, meta) {
           if (body.endKm == null) { toast('A closing odometer reading is required to close the trip.', 'error'); return; }
           body.closeTrip = true;
         }
+
+        const nextDefaults = {
+          vehicleId: body.vehicleId,
+          driverId: body.driverId,
+          journeyDate: body.journeyDate || journeyDate,
+          startTime: body.startTime || startTime,
+          pickupName: body.pickupName || '',
+          passengers: body.passengers || passengers,
+        };
+
+        saving = true;
+        const buttons = el.querySelectorAll('[data-save-new], [data-save-close]');
+        buttons.forEach((b) => { b.disabled = true; });
+        const label = 'Saving…';
+        const active = el.querySelector(mode === 'new' ? '[data-save-new]' : '[data-save-close]');
+        if (active) active.textContent = label;
         try {
           const res = await api.post('/api/fleet/trips', body);
+          rememberDirectTripDefaults(nextDefaults);
           close();
           toast(res.closed ? `Direct trip ${res.bookingNo} created and closed.` : `Direct trip ${res.bookingNo} created.`);
-          ctx.view.querySelector('[data-direct-trip]')?.focus();
-          window.location.hash = `#/fleet/bookings/${res.id}`;
-        } catch (err) { toast(err.message || 'Could not create the trip.', 'error'); }
-      });
+
+          /* Keep the list behind the dialog current, so Cancel after Save & New
+             also returns to an up-to-date booking page. */
+          options.onSaved?.();
+
+          if (mode === 'new') {
+            /* Stay in the Direct Trip module and open a clean form for the next trip. */
+            openDirectTrip(ctx, meta, { retain: nextDefaults, onSaved: options.onSaved });
+          }
+        } catch (err) {
+          saving = false;
+          buttons.forEach((b) => { b.disabled = false; });
+          if (active) active.textContent = mode === 'new' ? 'Save & New' : 'Save & Close';
+          toast(err.message || 'Could not create the trip.', 'error');
+        }
+      }
+
+      el.querySelector('[data-save-new]').addEventListener('click', () => submit('new'));
+      el.querySelector('[data-save-close]').addEventListener('click', () => submit('close'));
       const closeTripCheck = el.querySelector('[data-close-trip]');
       closeTripCheck?.addEventListener('change', () => {
         el.querySelector('[data-close-reason]')?.toggleAttribute('hidden', !closeTripCheck.checked);
@@ -227,7 +303,7 @@ export async function renderBookings(ctx) {
             'car'
           )}
     </div>`;
-  ctx.view.querySelector('[data-direct-trip]')?.addEventListener('click', () => openDirectTrip(ctx, meta));
+  ctx.view.querySelector('[data-direct-trip]')?.addEventListener('click', () => openDirectTrip(ctx, meta, { onSaved: () => renderBookings(ctx) }));
 }
 
 export async function renderBookingForm(ctx) {
