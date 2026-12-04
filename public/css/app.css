@@ -903,3 +903,24 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
   .location-actions .btn { flex: 1 1 auto; }
   .osm-map { height: 270px; }
 }
+
+/* ---------- Fleet report catalogue ---------- */
+.fleet-report-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-bottom: 14px; }
+.fleet-report-catalogue { max-height: 420px; overflow: auto; }
+.fleet-report-groups { padding: 0 14px 12px; }
+.fleet-report-group { border-top: 1px solid var(--line, #e3e8ee); padding: 6px 0; }
+.fleet-report-group summary { cursor: pointer; font-size: 12px; font-weight: 700; color: #123c69; padding: 4px 0; list-style: none; }
+.fleet-report-group summary::-webkit-details-marker { display: none; }
+.fleet-report-group summary::before { content: '?'; display: inline-block; width: 14px; color: var(--muted, #667); }
+.fleet-report-group[open] summary::before { content: '?'; }
+.fleet-report-links { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 0 4px 14px; }
+.fleet-report-link { font-size: 11.5px; padding: 4px 8px; border: 1px solid var(--line, #d8e0e8); border-radius: 999px; color: inherit; text-decoration: none; background: #f8fafc; }
+.fleet-report-link:hover { background: #eef4fa; }
+.fleet-report-link.active { background: #123c69; color: #fff; border-color: #123c69; }
+.fleet-report-planned { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: #9a5b00; background: #fff3d6; border-radius: 999px; padding: 1px 5px; margin-left: 3px; }
+.fleet-report-link.active .fleet-report-planned { color: #6b4300; }
+.fleet-report-hint { padding: 4px 2px; line-height: 1.55; }
+@media (max-width: 900px) {
+  .fleet-report-layout { grid-template-columns: 1fr; }
+  .fleet-report-catalogue { max-height: none; }
+}

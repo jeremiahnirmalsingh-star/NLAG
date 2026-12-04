@@ -235,6 +235,11 @@ function ensureFleetSchema(db) {
   addColumn('fleet_vehicles', 'asset_id', 'INTEGER REFERENCES assets(id)');
   addColumn('fleet_vehicles', 'unit_id', 'INTEGER REFERENCES units(id)');
   addColumn('fleet_vehicles', 'odometer_km', 'REAL');
+  /* Report dimensions maintained on the vehicle master: category (bus / van /
+     car ...) and ownership (owned / leased / hired). Both are optional so
+     existing vehicles keep working unchanged. */
+  addColumn('fleet_vehicles', 'vehicle_category', "TEXT NOT NULL DEFAULT ''");
+  addColumn('fleet_vehicles', 'ownership', "TEXT NOT NULL DEFAULT 'OWNED'");
   addColumn('fleet_trips', 'start_km', 'REAL');
   addColumn('fleet_trips', 'end_km', 'REAL');
   addColumn('fleet_trips', 'unit_id', 'INTEGER REFERENCES units(id)');

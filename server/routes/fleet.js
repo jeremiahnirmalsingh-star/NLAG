@@ -16,6 +16,7 @@ const {
 } = require('../util');
 const { transaction, rowOr404 } = require('../procurement/shared');
 const { fuelCardBalanceAlerts } = require('../fleet/fuel-alerts');
+const fleetReports = require('../fleet/reports');
 
 /* People and departments are common ABMDAS masters. Fleet Masters only owns
    trip-specific data: saved map points and vehicles. The old `areas` key is
@@ -58,6 +59,15 @@ const TRAVEL_CATEGORIES = [
   { value: 'PRAYER_PICKUP', label: 'Prayer Pickup' },
   { value: 'VIP_MOVEMENT', label: 'VIP Movement' },
   { value: 'MATERIAL_TRANSPORTATION', label: 'Material Transportation' },
+  /* Church / institution travel dimensions. They make ministry, guest,
+     pastoral, event, outreach, volunteer and mission usage reportable. */
+  { value: 'MINISTRY', label: 'Ministry' },
+  { value: 'GUEST', label: 'Guest Movement' },
+  { value: 'PASTORAL', label: 'Pastoral Visit' },
+  { value: 'EVENT', label: 'Event / Programme' },
+  { value: 'COMMUNITY_OUTREACH', label: 'Community Outreach' },
+  { value: 'VOLUNTEER', label: 'Volunteer Transport' },
+  { value: 'MISSION_TRIP', label: 'Mission Trip' },
   { value: 'OTHERS', label: 'Others' },
 ];
 const PRIORITIES = [
@@ -142,6 +152,7 @@ const MASTERS = {
     label: 'Vehicle',
     fields: [
       'reg_no', 'model', 'seats', 'status', 'asset_id', 'active', 'unit_id', 'odometer_km',
+      'vehicle_category', 'ownership',
       ...VEHICLE_COMPLIANCE_FIELDS,
     ],
     unique: ['reg_no'],
@@ -153,7 +164,7 @@ const COLUMN_MAP = {
   name: 'name', address: 'address', address_id: 'address_id', lat: 'lat', lng: 'lng',
   maps_url: 'maps_url', reg_no: 'reg_no', model: 'model', seats: 'seats',
   status: 'status', asset_id: 'asset_id', active: 'active', unit_id: 'unit_id',
-  odometer_km: 'odometer_km',
+  odometer_km: 'odometer_km', vehicle_category: 'vehicle_category', ownership: 'ownership',
   ...Object.fromEntries(VEHICLE_COMPLIANCE_FIELDS.map((field) => [field, field])),
 };
 
@@ -168,6 +179,7 @@ const API_TO_COLUMN = {
   assetId: 'asset_id',
   unitId: 'unit_id',
   odometerKm: 'odometer_km',
+  vehicleCategory: 'vehicle_category',
   ...Object.fromEntries(VEHICLE_COMPLIANCE_FIELDS.map((field) => [camelKey(field), field])),
 };
 
@@ -430,6 +442,8 @@ function masterOut(row, model) {
       model: row.model,
       seats: Number(row.seats) || 0,
       status: row.status,
+      vehicleCategory: row.vehicle_category || '',
+      ownership: row.ownership || 'OWNED',
       assetId: row.asset_id || null,
       unitId: row.unit_id || null,
       odometerKm: row.odometer_km == null ? null : Number(row.odometer_km),
@@ -2545,82 +2559,25 @@ module.exports = function registerFleetRoutes(router) {
   });
 
   /* --------------------------- Reports -------------------------------- */
+  router.get('/api/fleet/reports/catalog', async (ctx) => {
+    auth.guard(ctx.user, 'fleet.view');
+    return { groups: fleetReports.catalog() };
+  });
+
   router.get('/api/fleet/reports/:type', async (ctx) => {
     auth.guard(ctx.user, 'fleet.view');
-    const type = text(ctx.params.type, 40).toLowerCase();
+    const type = text(ctx.params.type, 60).toLowerCase();
     const format = text(ctx.query?.format, 10).toLowerCase();
-    const scope = visibleUnitClause('unit_id', ctx.unitIds);
     const viewAll = canViewAllFleet(ctx.db, ctx.user);
     const driverId = viewAll ? null : linkedEmployeeId(ctx.db, ctx.user);
-    let title = '';
-    let header = [];
-    let rows = [];
-
-    if (type === 'bookings') {
-      title = 'Fleet booking register';
-      header = ['Booking No', 'Status', 'Requester', 'Department', 'Pickup', 'Drop', 'Start', 'Expected Return', 'Vehicle', 'Driver', 'Priority', 'Travel Category', 'Prayer Pickups', 'Created'];
-      const viewerClause = viewAll ? '' : ' AND (requester_id = ? OR (? IS NOT NULL AND driver_id = ?))';
-      const params = viewAll ? [] : [ctx.user.id, driverId, driverId];
-      const dbRows = ctx.db
-        .prepare(`SELECT * FROM fleet_trips WHERE ${scope}${viewerClause} ORDER BY start_at DESC, id DESC`)
-        .all(...params);
-      rows = dbRows.map((row) => {
-        const b = bookingOut(ctx.db, row);
-        return [
-          b.bookingNo, b.status, b.requesterName, b.departmentName,
-          b.pickupName || b.pickupAddress, b.dropName || b.dropAddress,
-          b.startAt, b.expectedReturnAt, b.vehicleRegNo, b.driverName,
-          b.priorityLabel, b.travelCategoryLabel, b.prayerPickupCount, b.createdAt,
-        ];
-      });
-    } else if (type === 'attendance') {
-      title = 'Driver attendance register';
-      header = ['Date', 'Driver', 'Code', 'Check In', 'Check Out', 'Hours', 'Extra Hours', 'Shift', 'Status', 'Remarks'];
-      const admin = canManageFleet(ctx.db, ctx.user);
-      const dbRows = attendanceRowsFor(ctx.db, ctx.unitIds, admin ? null : (driverId ?? 0));
-      rows = dbRows.map((row) => {
-        const a = attendanceOut(ctx.db, row);
-        return [a.date, a.driverName, a.driverCode, a.checkIn, a.checkOut, a.hours, a.extraHours, a.shiftStatus, a.status, a.remarks];
-      });
-    } else if (type === 'issues') {
-      title = 'Vehicle issue register';
-      header = ['Reported At', 'Vehicle', 'Trip', 'Type', 'Severity', 'Description', 'Location', 'Status', 'Assigned To', 'Resolution'];
-      const dbRows = ctx.db
-        .prepare(`SELECT * FROM fleet_trip_issues WHERE deleted_at IS NULL AND ${scope} ORDER BY reported_at DESC, id DESC`)
-        .all();
-      rows = dbRows.map((row) => {
-        const i = issueOut(ctx.db, row);
-        return [i.reportedAt, i.vehicleRegNo, i.bookingNo, i.issueType, i.severity, i.description, i.locationName, i.status, i.assignedToName, i.resolutionRemarks];
-      });
-    } else if (type === 'accidents') {
-      title = 'Accident register';
-      header = ['Occurred At', 'Vehicle', 'Trip', 'Location', 'Severity', 'Description', 'Injuries', 'Police Report', 'Status', 'Closure Remarks'];
-      const dbRows = ctx.db
-        .prepare(`SELECT * FROM fleet_accidents WHERE deleted_at IS NULL AND ${scope} ORDER BY occurred_at DESC, id DESC`)
-        .all();
-      rows = dbRows.map((row) => {
-        const a = accidentOut(ctx.db, row);
-        return [a.occurredAt, a.vehicleRegNo, a.bookingNo, a.locationName, a.severity, a.description, a.injuries, a.policeReportNo, a.status, a.closureRemarks];
-      });
-    } else if (type === 'audit') {
-      title = 'Fleet audit history';
-      header = ['Timestamp', 'User ID', 'Action', 'Entity', 'Entity ID', 'Previous', 'New'];
-      const dbRows = ctx.db
-        .prepare(
-          `SELECT * FROM audit_logs WHERE entity_type LIKE 'fleet_%'
-            ORDER BY created_at DESC, id DESC LIMIT 1000`
-        )
-        .all();
-      rows = dbRows.map((row) => [
-        row.created_at, row.user_id ?? '', row.action, row.entity_type, row.entity_id,
-        row.old_value || '', row.new_value || '',
-      ]);
-    } else {
-      throw new HttpError(404, 'Unknown fleet report.');
-    }
-
-    if (format === 'csv') return csvResponse(`fleet-${type}.csv`, header, rows);
-    return { type, title, header, rows, count: rows.length };
+    const data = fleetReports.loadData(ctx.db, ctx.unitIds, ctx.user, {
+      query: ctx.query || {},
+      viewAll,
+      driverId,
+    });
+    const report = fleetReports.runReport(type, data);
+    if (format === 'csv') return csvResponse(`fleet-${report.type}.csv`, report.header, report.rows);
+    return report;
   });
 
   /* ---------------------------- Operations --------------------------- */

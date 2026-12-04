@@ -26,6 +26,13 @@ const TRAVEL_CATEGORY_OPTIONS = [
   ['PRAYER_PICKUP', 'Prayer Pickup'],
   ['VIP_MOVEMENT', 'VIP Movement'],
   ['MATERIAL_TRANSPORTATION', 'Material Transportation'],
+  ['MINISTRY', 'Ministry'],
+  ['GUEST', 'Guest Movement'],
+  ['PASTORAL', 'Pastoral Visit'],
+  ['EVENT', 'Event / Programme'],
+  ['COMMUNITY_OUTREACH', 'Community Outreach'],
+  ['VOLUNTEER', 'Volunteer Transport'],
+  ['MISSION_TRIP', 'Mission Trip'],
   ['OTHERS', 'Others'],
 ];
 const PRIORITY_OPTIONS = [
@@ -997,6 +1004,24 @@ function masterFields(model, record, meta = {}) {
       ${field({ label: 'Registration number', name: 'regNo', value: v('regNo'), required: true, placeholder: 'NL-01-AB-1234' })}
       ${field({ label: 'Model', name: 'model', value: v('model'), required: true })}
       ${field({ label: 'Seats', name: 'seats', type: 'number', value: v('seats', 4), required: true, attrs: 'min="1" max="100"' })}
+      ${field({
+        label: 'Vehicle category', name: 'vehicleCategory', type: 'select', value: v('vehicleCategory', ''),
+        options: [
+          { value: '', label: '— Not specified —' },
+          ...['Two Wheeler', 'Car', 'SUV / MPV', 'Van', 'Mini Bus', 'Bus', 'Truck', 'Ambulance', 'Other']
+            .map((value) => ({ value, label: value })),
+        ],
+      })}
+      ${field({
+        label: 'Ownership', name: 'ownership', type: 'select', value: v('ownership', 'OWNED'),
+        options: [
+          { value: 'OWNED', label: 'Owned' },
+          { value: 'LEASED', label: 'Leased' },
+          { value: 'HIRED', label: 'Hired' },
+          { value: 'DONATED', label: 'Donated' },
+          { value: 'OTHER', label: 'Other' },
+        ],
+      })}
       ${field({
         label: 'Linked asset', name: 'assetId', type: 'select', value: v('assetId', ''),
         options: [{ value: '', label: '— Not linked —' }, ...(meta.assets || []).map((a) => ({ value: a.id, label: `${a.code} · ${a.name}` }))],
